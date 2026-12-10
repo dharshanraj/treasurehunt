@@ -4,9 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AI Client Software Engineering Lab Treasure Hunt at WV</title>
+  <!-- Pure-JS QR decoder fallback for iOS Safari / iPhone & Firefox -->
+  <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
   <style>
     /* ============================================================
-       HP CORPORATE-TECH DESIGN SYSTEM (ZERO EXTERNAL DEPENDENCIES)
+       HP CORPORATE-TECH DESIGN SYSTEM (ZERO EXTERNAL CSS)
        ============================================================ */
     :root {
       --hp-blue: #0096D6;
@@ -1189,18 +1191,6 @@
           <div>• Unscramble all 6 letters at the finish to unlock the final word!</div>
         </div>
 
-        <div class="info-box" style="margin-bottom: 12px;">
-          <div class="form-label" style="margin-bottom: 4px;">Host Started on Another Device?</div>
-          <p class="text-xs text-muted" style="margin: 0 0 8px;">
-            Players on the same browser start automatically. If you're on a separate phone from the Host screen, enter the Launch Code when the Host announces GO:
-          </p>
-          <form id="lobby-launch-code-form" style="display: flex; gap: 8px;" novalidate>
-            <input id="input-lobby-launch-code" type="text" class="input input-sm font-mono" maxlength="10" placeholder="Launch Code (HPGO)" style="text-transform: uppercase;" />
-            <button type="submit" class="btn btn-primary btn-sm">Start Now</button>
-          </form>
-          <div id="lobby-launch-error" class="error-text hidden"></div>
-        </div>
-
         <div style="text-align: right;">
           <button id="btn-switch-team" type="button" class="btn-link">Leave / Switch Team</button>
         </div>
@@ -1306,10 +1296,10 @@
             </button>
           </div>
 
-          <!-- Collapsible Demo / Testing Simulator -->
-          <details class="collapsible" style="margin-top: 14px;">
+          <!-- Collapsible Demo / Testing Simulator (Hidden from regular players; visible only to Host Preview or ?demo=1) -->
+          <details id="demo-simulator-details" class="collapsible hidden" style="margin-top: 14px;">
             <summary>
-              <span>🧪 Demo / Testing Simulator</span>
+              <span>🧪 Demo / Testing Simulator (Host / Test Only)</span>
               <span>▼</span>
             </summary>
             <div class="demo-sim-grid">
@@ -1376,7 +1366,6 @@
             <div class="flex-row" style="margin-bottom: 8px;">
               <span id="host-hunt-status-badge" class="badge badge-warning">WAITING IN LOBBY</span>
               <span id="host-live-clock" class="badge badge-navy hidden">00:00</span>
-              <span id="host-launch-code-badge" class="badge badge-blue hidden">LAUNCH CODE: HPGO</span>
             </div>
             <div class="flex-row font-mono text-xs text-muted" style="gap: 16px;">
               <span>REGISTERED TEAMS: <strong id="host-launch-teams" style="color: var(--hp-navy);">0</strong></span>
@@ -1407,6 +1396,7 @@
           </div>
           <div class="flex-row">
             <span id="host-sync-badge" class="badge badge-gray">SYNC: LOCAL BROWSER</span>
+            <span id="host-ai-badge" class="badge badge-gray">AI JUDGE: AUTO-ACCEPT</span>
             <span class="badge badge-navy">HOST PIN: 1189</span>
           </div>
         </div>
@@ -1414,6 +1404,8 @@
         <div id="host-preview-url-warning" class="alert-box alert-warning hidden" style="margin-top: 0; margin-bottom: 14px;">
           ⚠️ Preview / local sandbox detected — browser links cannot be opened from other phones yet. Host this single HTML file (e.g., Netlify Drop, GitHub Pages, or Vercel) and paste your live URL below to activate all links &amp; QR codes.
         </div>
+
+        <div id="host-cloud-error-banner" class="alert-box alert-error hidden" style="margin-top: 0; margin-bottom: 14px;"></div>
 
         <div class="grid-2" style="margin-bottom: 16px;">
           <div class="form-group" style="margin-bottom: 0;">
@@ -1426,15 +1418,27 @@
           </div>
 
           <div class="form-group" style="margin-bottom: 0;">
-            <label for="input-cloud-sync-url" class="form-label">2. Multi-Device Cloud Sync URL (Optional Firebase RTDB)</label>
+            <label for="input-cloud-sync-url" class="form-label">2. Multi-Device Cloud Sync URL (Firebase RTDB)</label>
             <div class="flex-row">
               <input id="input-cloud-sync-url" type="url" class="input input-sm" style="flex: 1;" placeholder="https://your-project-default-rtdb.firebaseio.com" />
               <button id="btn-save-cloud-url" type="button" class="btn btn-navy btn-sm">Connect</button>
               <button id="btn-clear-cloud-url" type="button" class="btn btn-secondary btn-sm">Clear</button>
             </div>
             <div class="text-xs text-muted" style="margin-top: 4px;">
-              Needed only when Host &amp; Players are on separate phones/laptops. Auto-included in all links &amp; QRs.
+              Syncs teams, live starts, and resets across all phones/laptops. Auto-included in all links &amp; QRs.
             </div>
+          </div>
+        </div>
+
+        <div class="form-group" style="margin-bottom: 16px;">
+          <label for="input-gemini-key" class="form-label">3. Optional Gemini API Key (Live AI Vision Judge for Human-Shape Photos)</label>
+          <div class="flex-row">
+            <input id="input-gemini-key" type="password" class="input input-sm" style="flex: 1;" placeholder="Leave blank for Auto-Accept (verify winners in Host Photo Gallery)" />
+            <button id="btn-save-gemini-key" type="button" class="btn btn-primary btn-sm">Save Key</button>
+            <button id="btn-clear-gemini-key" type="button" class="btn btn-secondary btn-sm">Clear</button>
+          </div>
+          <div class="text-xs text-muted" style="margin-top: 4px;">
+            When set, the Grumpy HP LaserJet AI inspects each human-shape photo live. Clear after the event.
           </div>
         </div>
 
@@ -1507,7 +1511,10 @@
       <div id="host-panel-gallery" class="card hidden no-print">
         <div class="flex-between" style="margin-bottom: 12px;">
           <h3>Verified Human-Shape Proof Gallery</h3>
-          <span id="host-photo-count" class="badge badge-blue">0 Photos</span>
+          <div class="flex-row">
+            <button id="btn-refresh-gallery" type="button" class="btn btn-secondary btn-sm">↻ Load Cloud Photos</button>
+            <span id="host-photo-count" class="badge badge-blue">0 Photos</span>
+          </div>
         </div>
         <div id="host-gallery-grid" class="gallery-grid"></div>
       </div>
@@ -1566,7 +1573,7 @@
         <button id="btn-cancel-reset" type="button" class="btn btn-secondary btn-sm">✕</button>
       </div>
       <p class="text-sm text-muted" style="margin-top: 0;">
-        This will return the game to the Waiting Lobby and clear all registered teams, progress, and proof photos.
+        This will return the game to the Waiting Lobby and clear all registered teams, progress, and proof photos locally and in your connected Firebase Realtime Database.
       </p>
       <div class="flex-row" style="justify-content: flex-end; margin-top: 16px;">
         <button id="btn-cancel-reset-2" type="button" class="btn btn-secondary btn-sm">Cancel</button>
@@ -1600,10 +1607,10 @@
 
       // -------------------- 1. CONSTANTS & GAME DATA --------------------
       const HOST_PIN = '1189';
-      const LAUNCH_CODE = 'HPGO';
       const MIN_PLAYERS = 2;
       const MAX_PLAYERS = 5;
       const FINAL_WORD = 'QRCODE';
+      const DEFAULT_CLOUD_URL = 'https://treasurehunt-2c9e7-default-rtdb.firebaseio.com';
 
       const STORAGE_KEY_TEAMS = 'hp_th_teams_v2';
       const STORAGE_KEY_ACTIVE = 'hp_th_active_team_v2';
@@ -1611,6 +1618,7 @@
       const STORAGE_KEY_VENUES = 'hp_th_venues_v2';
       const STORAGE_KEY_BASE_URL = 'hp_th_base_url_v2';
       const STORAGE_KEY_CLOUD_URL = 'hp_th_cloud_url_v2';
+      const STORAGE_KEY_GEMINI_KEY = 'hp_th_gemini_key_v2';
       const SESSION_KEY_HOST = 'hp_th_host_unlocked_v2';
 
       const STATIONS = {
@@ -1846,14 +1854,26 @@
         container.appendChild(el);
         setTimeout(() => {
           if (el.parentNode) el.parentNode.removeChild(el);
-        }, 3200);
+        }, 3800);
+      }
+
+      function setCloudErrorBanner(msg) {
+        const banner = $('host-cloud-error-banner');
+        if (!banner) return;
+        if (msg) {
+          banner.textContent = msg;
+          banner.classList.remove('hidden');
+        } else {
+          banner.textContent = '';
+          banner.classList.add('hidden');
+        }
       }
 
       function renderQrInto(containerEl, dataUrl, size) {
         if (!containerEl) return;
         const px = size || 220;
         const primary = 'https://api.qrserver.com/v1/create-qr-code/?size=' + px + 'x' + px + '&margin=8&data=' + encodeURIComponent(dataUrl);
-        const secondary = 'https://quickchart.io/qr?size=' + px + '&margin=2&text=' + encodeURIComponent(dataUrl);
+        const secondary = 'https://quickchart.io/qr?size=' + px + 'x' + px + '&margin=2&text=' + encodeURIComponent(dataUrl);
 
         containerEl.innerHTML = '';
         const img = document.createElement('img');
@@ -1890,8 +1910,14 @@
         E: STATIONS.E.defaultVenue
       });
       let customBaseUrl = safeGet(STORAGE_KEY_BASE_URL, '');
-      let cloudSyncUrl = normalizeCloudUrl(safeGet(STORAGE_KEY_CLOUD_URL, ''));
+      let cloudSyncUrl = normalizeCloudUrl(safeGet(STORAGE_KEY_CLOUD_URL, DEFAULT_CLOUD_URL));
+      let geminiApiKey = String(safeGet(STORAGE_KEY_GEMINI_KEY, '') || '').trim();
       let cloudSyncInFlight = false;
+      let cloudWriteInFlight = 0;
+      let cloudPhotosCache = [];
+      let cloudPhotosLoading = false;
+      let pendingScannedStation = null;
+      let demoUrlEnabled = false;
 
       let createRosterDraft = ['', ''];
       let selectedJoinTeamId = null;
@@ -1901,7 +1927,7 @@
       let lastRenderedHostSnapshot = '';
       let lastRenderedPlayerSnapshot = '';
 
-      // -------------------- 4. DATA PERSISTENCE & SYNC --------------------
+      // -------------------- 4. TEAM & MODE HELPERS --------------------
       function normalizeTeam(t) {
         const members = Array.isArray(t.members) ? t.members.filter(Boolean) : [];
         const routeObj = ROUTES.find((r) => r.id === t.routeId) || ROUTES[0];
@@ -1969,6 +1995,18 @@
         return safeSessionGet(SESSION_KEY_HOST) === '1';
       }
 
+      function isDemoEnabled() {
+        return demoUrlEnabled || isHostUnlocked();
+      }
+
+      function getActiveGeminiKey() {
+        if (geminiApiKey) return geminiApiKey;
+        if (typeof window.__gemini_api_key === 'string' && window.__gemini_api_key.trim()) {
+          return window.__gemini_api_key.trim();
+        }
+        return '';
+      }
+
       function requestHostAccess() {
         if (isHostUnlocked()) {
           switchMode('host');
@@ -1977,92 +2015,276 @@
         if ($('input-host-pin')) $('input-host-pin').value = '';
         if ($('host-pin-error')) $('host-pin-error').classList.add('hidden');
         if ($('modal-host-pin')) $('modal-host-pin').classList.remove('hidden');
-        setTimeout(() => {
-          if ($('input-host-pin')) $('input-host-pin').focus();
-        }, 50);
+        if ($('input-host-pin')) $('input-host-pin').focus();
+      }
+
+      // -------------------- 5. CLOUD SYNC (FIREBASE RTDB REST) --------------------
+      async function pushCloudPath(subPath, payload, method) {
+        if (!cloudSyncUrl) return { ok: true, skipped: true };
+        cloudWriteInFlight++;
+        try {
+          const cleanSub = subPath ? ('/' + String(subPath).replace(/^\/+/, '')) : '';
+          const url = cloudSyncUrl + '/hp_wv_hunt' + cleanSub + '.json';
+          const httpMethod = method || 'PUT';
+          const opts = {
+            method: httpMethod,
+            headers: { 'Content-Type': 'application/json' }
+          };
+          if (httpMethod !== 'DELETE') {
+            opts.body = JSON.stringify(payload);
+          }
+          const res = await fetch(url, opts);
+          if (!res.ok) {
+            if (res.status === 401 || res.status === 403) {
+              setCloudErrorBanner('⚠️ Firebase blocked writing data (HTTP ' + res.status + '). Set Realtime Database Rules ".read": true and ".write": true.');
+            }
+            return { ok: false, status: res.status };
+          }
+          setCloudErrorBanner('');
+          return { ok: true, status: res.status };
+        } catch (e) {
+          return { ok: false, status: 0 };
+        } finally {
+          cloudWriteInFlight = Math.max(0, cloudWriteInFlight - 1);
+        }
+      }
+
+      function stripPhotoDataForTeamSync(team) {
+        return Object.assign({}, team, {
+          photos: (Array.isArray(team.photos) ? team.photos : []).map((p) => ({
+            stationId: p.stationId,
+            letter: p.letter,
+            comment: p.comment || '',
+            timestamp: p.timestamp || Date.now(),
+            hasPhoto: true
+          }))
+        });
+      }
+
+      function mergeRemoteTeamWithLocalPhotos(remoteTeam) {
+        const localExisting = teams.find((t) => t.id === remoteTeam.id);
+        if (!localExisting || !Array.isArray(localExisting.photos) || !localExisting.photos.length) {
+          return remoteTeam;
+        }
+        const localPhotoMap = {};
+        localExisting.photos.forEach((p) => {
+          if (p && p.stationId && p.dataUrl) {
+            localPhotoMap[p.stationId] = p.dataUrl;
+          }
+        });
+        remoteTeam.photos = (remoteTeam.photos || []).map((p) => {
+          if (!p.dataUrl && localPhotoMap[p.stationId]) {
+            return Object.assign({}, p, { dataUrl: localPhotoMap[p.stationId] });
+          }
+          return p;
+        });
+        return remoteTeam;
       }
 
       function saveTeams(changedTeam) {
         safeSet(STORAGE_KEY_TEAMS, teams);
         if (cloudSyncUrl) {
           if (changedTeam && changedTeam.id) {
-            pushCloudPath('teams/' + encodeURIComponent(changedTeam.id), changedTeam);
-          } else {
-            const map = {};
-            teams.forEach((t) => { map[t.id] = t; });
-            pushCloudPath('teams', map);
+            return pushCloudPath('teams/' + encodeURIComponent(changedTeam.id), stripPhotoDataForTeamSync(changedTeam), 'PUT');
           }
+          const map = {};
+          teams.forEach((t) => { map[t.id] = stripPhotoDataForTeamSync(t); });
+          return pushCloudPath('teams', teams.length ? map : null, teams.length ? 'PUT' : 'DELETE');
         }
+        return Promise.resolve({ ok: true, skipped: true });
+      }
+
+      function savePhotoToCloud(team, photoObj) {
+        if (!cloudSyncUrl || !team || !photoObj || !photoObj.dataUrl) {
+          return Promise.resolve({ ok: true, skipped: true });
+        }
+        const path = 'photos/' + encodeURIComponent(team.id) + '/' + encodeURIComponent(photoObj.stationId);
+        return pushCloudPath(path, {
+          teamId: team.id,
+          teamName: team.name,
+          stationId: photoObj.stationId,
+          letter: photoObj.letter,
+          dataUrl: photoObj.dataUrl,
+          comment: photoObj.comment || '',
+          timestamp: photoObj.timestamp || Date.now()
+        }, 'PUT');
+      }
+
+      async function fetchCloudPhotosForHost() {
+        if (!cloudSyncUrl || cloudPhotosLoading) return;
+        cloudPhotosLoading = true;
+        const btn = $('btn-refresh-gallery');
+        if (btn) btn.textContent = '↻ Loading...';
+        try {
+          const res = await fetch(cloudSyncUrl + '/hp_wv_hunt/photos.json', { cache: 'no-store' });
+          if (res.ok) {
+            const data = await res.json();
+            const list = [];
+            if (data && typeof data === 'object') {
+              Object.keys(data).forEach((teamId) => {
+                const stationsObj = data[teamId];
+                if (!stationsObj || typeof stationsObj !== 'object') return;
+                const matchedTeam = teams.find((t) => t.id === teamId);
+                Object.keys(stationsObj).forEach((stId) => {
+                  const p = stationsObj[stId];
+                  if (p && p.dataUrl) {
+                    list.push({
+                      teamId: teamId,
+                      teamName: p.teamName || (matchedTeam ? matchedTeam.name : 'Team'),
+                      stationId: p.stationId || stId,
+                      letter: p.letter || '',
+                      dataUrl: p.dataUrl,
+                      comment: p.comment || '',
+                      timestamp: p.timestamp || 0
+                    });
+                  }
+                });
+              });
+            }
+            cloudPhotosCache = list;
+            renderHostView();
+          }
+        } catch (e) {
+        } finally {
+          cloudPhotosLoading = false;
+          if (btn) btn.textContent = '↻ Load Cloud Photos';
+        }
+      }
+
+      async function fetchTeamPhotosForVictory(team) {
+        if (!cloudSyncUrl || !team) return;
+        const missingAny = (team.photos || []).some((p) => !p.dataUrl);
+        if (!missingAny) return;
+        try {
+          const res = await fetch(cloudSyncUrl + '/hp_wv_hunt/photos/' + encodeURIComponent(team.id) + '.json', { cache: 'no-store' });
+          if (!res.ok) return;
+          const data = await res.json();
+          if (!data || typeof data !== 'object') return;
+          let updated = false;
+          team.photos = team.photos.map((p) => {
+            if (!p.dataUrl && data[p.stationId] && data[p.stationId].dataUrl) {
+              updated = true;
+              return Object.assign({}, p, { dataUrl: data[p.stationId].dataUrl });
+            }
+            return p;
+          });
+          if (updated) {
+            safeSet(STORAGE_KEY_TEAMS, teams);
+            renderAll(true);
+          }
+        } catch (e) {}
       }
 
       function saveGameState() {
         safeSet(STORAGE_KEY_STATE, gameState);
         if (cloudSyncUrl) {
-          pushCloudPath('gameState', gameState);
+          return pushCloudPath('gameState', gameState, 'PUT');
         }
+        return Promise.resolve({ ok: true, skipped: true });
       }
 
       function saveVenues() {
         safeSet(STORAGE_KEY_VENUES, venueNames);
         if (cloudSyncUrl) {
-          pushCloudPath('venues', venueNames);
+          return pushCloudPath('venues', venueNames, 'PUT');
         }
+        return Promise.resolve({ ok: true, skipped: true });
       }
 
-      function pushCloudPath(path, payload) {
-        if (!cloudSyncUrl) return;
-        try {
-          fetch(cloudSyncUrl + '/hp_wv_hunt/' + path + '.json', {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload)
-          }).catch(() => {});
-        } catch (e) {}
+      function saveCloudConfig() {
+        if (!cloudSyncUrl) return Promise.resolve({ ok: true, skipped: true });
+        return pushCloudPath('config', { geminiApiKey: geminiApiKey || '' }, 'PUT');
       }
 
-      async function pullCloudState() {
-        if (!cloudSyncUrl || cloudSyncInFlight) return;
+      async function pullCloudState(includeConfigAndVenues) {
+        if (!cloudSyncUrl || cloudSyncInFlight || cloudWriteInFlight > 0) return;
         cloudSyncInFlight = true;
         try {
-          const res = await fetch(cloudSyncUrl + '/hp_wv_hunt.json', { cache: 'no-store' });
-          if (!res.ok) return;
-          const data = await res.json();
-          if (!data || typeof data !== 'object') return;
+          // Only fetch lightweight nodes (never /photos.json) to prevent bandwidth storms
+          const fetches = [
+            fetch(cloudSyncUrl + '/hp_wv_hunt/teams.json', { cache: 'no-store' }),
+            fetch(cloudSyncUrl + '/hp_wv_hunt/gameState.json', { cache: 'no-store' })
+          ];
+          if (includeConfigAndVenues) {
+            fetches.push(fetch(cloudSyncUrl + '/hp_wv_hunt/venues.json', { cache: 'no-store' }));
+            fetches.push(fetch(cloudSyncUrl + '/hp_wv_hunt/config.json', { cache: 'no-store' }));
+          }
+
+          const responses = await Promise.all(fetches);
+          const teamsRes = responses[0];
+          const stateRes = responses[1];
+
+          if (!teamsRes.ok || !stateRes.ok) {
+            const badStatus = !teamsRes.ok ? teamsRes.status : stateRes.status;
+            if (badStatus === 401 || badStatus === 403) {
+              setCloudErrorBanner('⚠️ Firebase blocked reading data (HTTP ' + badStatus + '). Set Realtime Database Rules ".read": true and ".write": true.');
+            }
+            return;
+          }
+
+          const remoteTeamsRaw = await teamsRes.json();
+          const remoteStateRaw = await stateRes.json();
+          const remoteVenuesRaw = includeConfigAndVenues && responses[2] && responses[2].ok ? await responses[2].json() : null;
+          const remoteConfigRaw = includeConfigAndVenues && responses[3] && responses[3].ok ? await responses[3].json() : null;
+
+          if (cloudWriteInFlight > 0) return;
 
           let changed = false;
-          if (data.teams && typeof data.teams === 'object') {
-            const remoteTeams = Object.keys(data.teams)
-              .map((k) => data.teams[k])
+
+          if (remoteTeamsRaw && typeof remoteTeamsRaw === 'object') {
+            const remoteTeams = Object.keys(remoteTeamsRaw)
+              .map((k) => remoteTeamsRaw[k])
               .filter(Boolean)
-              .map(normalizeTeam);
+              .map((t) => mergeRemoteTeamWithLocalPhotos(normalizeTeam(t)));
             if (JSON.stringify(remoteTeams) !== JSON.stringify(teams)) {
               teams = remoteTeams;
               safeSet(STORAGE_KEY_TEAMS, teams);
               changed = true;
             }
-          } else if (data.teams === null && teams.length > 0) {
+          } else if (!remoteTeamsRaw && teams.length > 0) {
             teams = [];
             safeSet(STORAGE_KEY_TEAMS, teams);
             changed = true;
           }
 
-          if (data.gameState && typeof data.gameState === 'object') {
-            if (JSON.stringify(data.gameState) !== JSON.stringify(gameState)) {
-              gameState = data.gameState;
+          if (remoteStateRaw && typeof remoteStateRaw === 'object') {
+            if (JSON.stringify(remoteStateRaw) !== JSON.stringify(gameState)) {
+              gameState = remoteStateRaw;
               safeSet(STORAGE_KEY_STATE, gameState);
               changed = true;
             }
+          } else if (!remoteStateRaw && gameState.gameStatus !== 'LOBBY') {
+            gameState = { gameStatus: 'LOBBY', startedAt: null };
+            safeSet(STORAGE_KEY_STATE, gameState);
+            changed = true;
           }
 
-          if (data.venues && typeof data.venues === 'object') {
-            if (JSON.stringify(data.venues) !== JSON.stringify(venueNames)) {
-              venueNames = Object.assign({}, venueNames, data.venues);
+          if (remoteVenuesRaw && typeof remoteVenuesRaw === 'object') {
+            if (JSON.stringify(remoteVenuesRaw) !== JSON.stringify(venueNames)) {
+              venueNames = Object.assign({}, venueNames, remoteVenuesRaw);
               safeSet(STORAGE_KEY_VENUES, venueNames);
               changed = true;
             }
           }
 
+          if (remoteConfigRaw && typeof remoteConfigRaw === 'object' && typeof remoteConfigRaw.geminiApiKey === 'string') {
+            const nextKey = remoteConfigRaw.geminiApiKey.trim();
+            if (nextKey !== geminiApiKey) {
+              geminiApiKey = nextKey;
+              safeSet(STORAGE_KEY_GEMINI_KEY, geminiApiKey);
+              changed = true;
+            }
+          }
+
+          if (activeTeamId && !teams.some((t) => t.id === activeTeamId)) {
+            activeTeamId = null;
+            safeSet(STORAGE_KEY_ACTIVE, null);
+            clearTransientStationUI();
+            changed = true;
+          }
+
           if (changed) renderAll(true);
+          tryProcessPendingStationScan();
         } catch (e) {
         } finally {
           cloudSyncInFlight = false;
@@ -2447,16 +2669,17 @@
       }
 
       async function detectStationFromQrImage(dataUrl) {
-        // Tier 1: Native BarcodeDetector API
+        const img = new Image();
+        await new Promise((res, rej) => {
+          img.onload = res;
+          img.onerror = rej;
+          img.src = dataUrl;
+        });
+
+        // Tier 1: Native BarcodeDetector (Chrome / Android)
         if (typeof window.BarcodeDetector === 'function') {
           try {
             const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
-            const img = new Image();
-            await new Promise((res, rej) => {
-              img.onload = res;
-              img.onerror = rej;
-              img.src = dataUrl;
-            });
             const codes = await detector.detect(img);
             for (let i = 0; i < codes.length; i++) {
               const stId = extractStationIdFromText(codes[i].rawValue);
@@ -2465,8 +2688,30 @@
           } catch (e) {}
         }
 
-        // Tier 2: Gemini Vision fallback if API key is provided in environment
-        const apiKey = typeof window.__gemini_api_key === 'string' ? window.__gemini_api_key : '';
+        // Tier 2: Pure-JS jsQR Decoder (Works on iOS Safari / iPhone, iPad, Firefox, Android)
+        if (typeof window.jsQR === 'function') {
+          try {
+            const canvas = document.createElement('canvas');
+            const ctx = canvas.getContext('2d', { willReadFrequently: true });
+            const widths = [img.width, Math.min(600, img.width)];
+            for (let pass = 0; pass < widths.length; pass++) {
+              const w = Math.max(1, Math.round(widths[pass]));
+              const h = Math.max(1, Math.round((img.height * w) / Math.max(1, img.width)));
+              canvas.width = w;
+              canvas.height = h;
+              ctx.drawImage(img, 0, 0, w, h);
+              const imageData = ctx.getImageData(0, 0, w, h);
+              const qr = window.jsQR(imageData.data, w, h, { inversionAttempts: 'attemptBoth' });
+              if (qr && qr.data) {
+                const stId = extractStationIdFromText(qr.data);
+                if (stId) return stId;
+              }
+            }
+          } catch (e) {}
+        }
+
+        // Tier 3: Optional Gemini Vision API fallback
+        const apiKey = getActiveGeminiKey();
         if (apiKey) {
           try {
             const base64 = dataUrl.split(',')[1];
@@ -2498,7 +2743,7 @@
       }
 
       async function verifyHumanShapeWithAI(dataUrl, targetLetter) {
-        const apiKey = typeof window.__gemini_api_key === 'string' ? window.__gemini_api_key : '';
+        const apiKey = getActiveGeminiKey();
         if (apiKey) {
           try {
             const base64 = dataUrl.split(',')[1];
@@ -2534,11 +2779,25 @@
           } catch (e) {}
         }
 
-        // Offline / Demo HP Smart Printer AI Judge fallback
         return {
           passed: true,
           comment: 'HP Smart LaserJet Judge: Crisp alignment! That "' + targetLetter + '" passed with zero toner smudges.'
         };
+      }
+
+      function tryProcessPendingStationScan() {
+        if (!pendingScannedStation) return;
+        if (currentMode !== 'player' || gameState.gameStatus !== 'STARTED') return;
+        const team = getActiveTeam();
+        if (!team || team.finishedAt || team.currentStopIndex >= 5) return;
+        const stId = pendingScannedStation;
+        pendingScannedStation = null;
+        try {
+          const cleanUrl = new URL(window.location.href);
+          cleanUrl.searchParams.delete('s');
+          window.history.replaceState({}, '', cleanUrl.toString());
+        } catch (e) {}
+        processStep1StationResult(stId);
       }
 
       function processStep1StationResult(scannedStationId) {
@@ -2551,7 +2810,7 @@
 
         if (!scannedStationId) {
           if (errBox) {
-            errBox.textContent = '🖨️ Paper jam! Could not read a valid Station QR code in that photo. Try moving closer in good light, or use the Demo Simulator below.';
+            errBox.textContent = '🖨️ Paper jam! Could not read a valid Station QR code in that photo. Move closer in good light, or scan the QR directly with your phone camera.';
             errBox.classList.remove('hidden');
           }
           return;
@@ -2584,17 +2843,19 @@
           team.letters.push(st.letter);
         }
 
-        team.photos.push({
+        const photoRecord = {
           stationId: expectedStationId,
           letter: st.letter,
           dataUrl: dataUrl,
           comment: aiComment || 'Verified by HP Smart Printer AI',
           timestamp: Date.now()
-        });
+        };
+        team.photos.push(photoRecord);
 
         team.currentStopIndex += 1;
         team.qrVerifiedForStop = -1;
         saveTeams(team);
+        savePhotoToCloud(team, photoRecord);
 
         clearTransientStationUI();
         showToast('Letter "' + st.letter + '" added to tray! ' + (team.currentStopIndex >= 5 ? 'Unscramble the final word!' : 'Next clue unlocked!'), 'success');
@@ -2756,7 +3017,6 @@
           return;
         }
 
-        // In Lobby before Host starts
         if (gameState.gameStatus !== 'STARTED') {
           if (regCard) regCard.classList.add('hidden');
           if (lobbyCard) lobbyCard.classList.remove('hidden');
@@ -2785,7 +3045,6 @@
           return;
         }
 
-        // Active Game Hub
         if (regCard) regCard.classList.add('hidden');
         if (lobbyCard) lobbyCard.classList.add('hidden');
         if (hubCard) hubCard.classList.remove('hidden');
@@ -2796,7 +3055,6 @@
         const elapsedMs = (team.finishedAt || Date.now()) - getTeamStartTime(team);
         if ($('hub-timer')) $('hub-timer').textContent = formatDuration(elapsedMs);
 
-        // Generic Stop 1-5 Tracker (No Spoilers)
         const tracker = $('hub-stop-tracker');
         if (tracker) {
           tracker.innerHTML = '';
@@ -2810,7 +3068,6 @@
           }
         }
 
-        // 6-Slot Letter Tray
         const tray = $('hub-letter-tray');
         if (tray) {
           tray.innerHTML = '';
@@ -2835,6 +3092,8 @@
           if ($('victory-team-name')) $('victory-team-name').textContent = team.name;
           if ($('victory-time')) $('victory-time').textContent = formatDuration(team.finishedAt - getTeamStartTime(team));
 
+          fetchTeamPhotosForVictory(team);
+
           const strip = $('victory-photo-strip');
           if (strip) {
             strip.innerHTML = '';
@@ -2842,7 +3101,9 @@
               const card = document.createElement('div');
               card.className = 'photo-card';
               card.innerHTML =
-                '<img src="' + p.dataUrl + '" alt="Letter ' + escapeHtml(p.letter) + '" style="height: 110px;" />' +
+                (p.dataUrl
+                  ? '<img src="' + p.dataUrl + '" alt="Letter ' + escapeHtml(p.letter) + '" style="height: 110px;" />'
+                  : '<div style="height: 110px; display: flex; align-items: center; justify-content: center; background: var(--hp-bg); font-family: var(--font-mono); font-size: 0.75rem; color: var(--hp-muted);">Saved in Cloud</div>') +
                 '<div style="padding: 6px; text-align: center; font-family: var(--font-mono); font-weight: 800; color: var(--hp-navy);">LETTER ' + escapeHtml(p.letter) + '</div>';
               strip.appendChild(card);
             });
@@ -2858,10 +3119,14 @@
           return;
         }
 
-        // Active Stop 1..5
         if (clueCard) clueCard.classList.remove('hidden');
         if (unscrambleCard) unscrambleCard.classList.add('hidden');
         if (victoryCard) victoryCard.classList.add('hidden');
+
+        // Keep Demo Simulator hidden from regular players
+        if ($('demo-simulator-details')) {
+          $('demo-simulator-details').classList.toggle('hidden', !isDemoEnabled());
+        }
 
         const stId = team.routeOrder[team.currentStopIndex];
         const st = STATIONS[stId];
@@ -2928,6 +3193,17 @@
           }
         }
 
+        const aiBadge = $('host-ai-badge');
+        if (aiBadge) {
+          if (getActiveGeminiKey()) {
+            aiBadge.className = 'badge badge-success';
+            aiBadge.textContent = 'AI JUDGE: GEMINI LIVE';
+          } else {
+            aiBadge.className = 'badge badge-gray';
+            aiBadge.textContent = 'AI JUDGE: AUTO-ACCEPT';
+          }
+        }
+
         const baseInput = $('input-host-base-url');
         if (baseInput && document.activeElement !== baseInput) {
           baseInput.value = customBaseUrl || getAutoDetectedUrl();
@@ -2936,6 +3212,11 @@
         const cloudInput = $('input-cloud-sync-url');
         if (cloudInput && document.activeElement !== cloudInput) {
           cloudInput.value = cloudSyncUrl || '';
+        }
+
+        const geminiInput = $('input-gemini-key');
+        if (geminiInput && document.activeElement !== geminiInput) {
+          geminiInput.value = geminiApiKey || '';
         }
 
         const pLink = $('host-player-url');
@@ -2961,7 +3242,6 @@
         const cards = $('qrkit-cards-grid');
         if (!editors || !cards) return;
 
-        // Only rebuild venue inputs if empty (prevents losing focus while typing)
         if (!editors.hasChildNodes()) {
           ['A', 'B', 'C', 'D', 'E'].forEach((id) => {
             const wrap = document.createElement('div');
@@ -3005,7 +3285,6 @@
 
         const statusBadge = $('host-hunt-status-badge');
         const liveClock = $('host-live-clock');
-        const launchCodeBadge = $('host-launch-code-badge');
         const startBtn = $('btn-start-hunt');
         const goPlayerBtn = $('btn-host-go-player');
         const returnBtn = $('btn-return-lobby');
@@ -3016,14 +3295,12 @@
             liveClock.classList.remove('hidden');
             liveClock.textContent = formatDuration(Date.now() - (gameState.startedAt || Date.now()));
           }
-          if (launchCodeBadge) launchCodeBadge.classList.remove('hidden');
           if (startBtn) startBtn.classList.add('hidden');
           if (goPlayerBtn) goPlayerBtn.classList.remove('hidden');
           if (returnBtn) returnBtn.classList.remove('hidden');
         } else {
           if (statusBadge) { statusBadge.className = 'badge badge-warning'; statusBadge.textContent = 'WAITING IN LOBBY'; }
           if (liveClock) liveClock.classList.add('hidden');
-          if (launchCodeBadge) launchCodeBadge.classList.add('hidden');
           if (startBtn) {
             startBtn.classList.remove('hidden');
             startBtn.disabled = false;
@@ -3034,7 +3311,6 @@
 
         renderHostShareLinks();
 
-        // Leaderboard Table
         const tbody = $('host-leaderboard-body');
         if (tbody) {
           if (!teams.length) {
@@ -3076,11 +3352,20 @@
           }
         }
 
-        // Photo Gallery
         const allPhotos = [];
+        const seenKeys = {};
+        cloudPhotosCache.forEach((p) => {
+          const key = (p.teamId || p.teamName) + '_' + p.stationId;
+          seenKeys[key] = true;
+          allPhotos.push(p);
+        });
         teams.forEach((t) => {
           t.photos.forEach((p) => {
-            allPhotos.push({ teamName: t.name, stationId: p.stationId, letter: p.letter, dataUrl: p.dataUrl, comment: p.comment, timestamp: p.timestamp });
+            if (!p.dataUrl) return;
+            const key = t.id + '_' + p.stationId;
+            if (seenKeys[key]) return;
+            seenKeys[key] = true;
+            allPhotos.push({ teamId: t.id, teamName: t.name, stationId: p.stationId, letter: p.letter, dataUrl: p.dataUrl, comment: p.comment, timestamp: p.timestamp });
           });
         });
         allPhotos.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
@@ -3089,7 +3374,7 @@
         const gallery = $('host-gallery-grid');
         if (gallery) {
           if (!allPhotos.length) {
-            gallery.innerHTML = '<div class="info-box text-xs text-muted" style="grid-column: 1 / -1;">No verified human-shape proof photos uploaded yet.</div>';
+            gallery.innerHTML = '<div class="info-box text-xs text-muted" style="grid-column: 1 / -1;">No verified human-shape proof photos loaded yet. Click "↻ Load Cloud Photos" to fetch from Firebase.</div>';
           } else {
             gallery.innerHTML = allPhotos.map((p) =>
               '<div class="photo-card">' +
@@ -3105,7 +3390,7 @@
       }
 
       function renderAll(force) {
-        const snapshot = JSON.stringify({ teams, gameState, activeTeamId, currentMode, customBaseUrl });
+        const snapshot = JSON.stringify({ teams, gameState, activeTeamId, currentMode, customBaseUrl, cloudSyncUrl, geminiApiKey });
         if (currentMode === 'host') {
           if (force || snapshot !== lastRenderedHostSnapshot) {
             lastRenderedHostSnapshot = snapshot;
@@ -3151,25 +3436,38 @@
         renderAll(true);
       }
 
-      function resetAllGameData() {
+      async function resetAllGameData() {
         teams = [];
+        cloudPhotosCache = [];
         activeTeamId = null;
-        gameState = { gameStatus: 'LOBBY', startedAt: null };
+        gameState = { gameStatus: 'LOBBY', startedAt: null, resetAt: Date.now() };
         safeSet(STORAGE_KEY_TEAMS, teams);
         safeSet(STORAGE_KEY_ACTIVE, null);
         safeSet(STORAGE_KEY_STATE, gameState);
-        if (cloudSyncUrl) {
-          pushCloudPath('teams', null);
-          pushCloudPath('gameState', gameState);
-        }
         clearTransientStationUI();
-        showToast('Game reset to Waiting Lobby.', 'info');
         renderAll(true);
+
+        if (cloudSyncUrl) {
+          // Atomically wipe teams, photos, and reset gameState in Firebase RTDB
+          const res = await pushCloudPath('', {
+            teams: null,
+            photos: null,
+            gameState: gameState,
+            venues: venueNames
+          }, 'PATCH');
+
+          if (res && res.ok) {
+            showToast('Game, photos & Firebase DB reset to Waiting Lobby!', 'success');
+          } else {
+            showToast('Reset locally, but Firebase DB write failed (HTTP ' + (res ? res.status : 0) + '). Check Firebase Rules.', 'error');
+          }
+        } else {
+          showToast('Game reset to Waiting Lobby.', 'info');
+        }
       }
 
       // -------------------- 12. EVENT BINDING --------------------
       function bindEvents() {
-        // Registration Tabs
         if ($('reg-tab-create')) {
           $('reg-tab-create').addEventListener('click', () => {
             currentRegTab = 'create';
@@ -3190,7 +3488,6 @@
           });
         }
 
-        // Create Roster Add Slot
         if ($('btn-add-member-slot')) {
           $('btn-add-member-slot').addEventListener('click', () => {
             syncCreateDraftFromDom();
@@ -3204,35 +3501,6 @@
         if ($('join-team-form')) $('join-team-form').addEventListener('submit', handleJoinTeam);
         if ($('lobby-add-member-form')) $('lobby-add-member-form').addEventListener('submit', handleLobbyAddMember);
 
-        // Cross-device Launch Code Unlock in Player Waiting Lobby
-        if ($('lobby-launch-code-form')) {
-          $('lobby-launch-code-form').addEventListener('submit', (e) => {
-            e.preventDefault();
-            const errEl = $('lobby-launch-error');
-            if (errEl) errEl.classList.add('hidden');
-            const code = ($('input-lobby-launch-code') ? $('input-lobby-launch-code').value : '').trim().toUpperCase();
-            if (code !== LAUNCH_CODE && code !== HOST_PIN) {
-              if (errEl) {
-                errEl.textContent = 'Invalid Launch Code. Ask the Host for the code (HPGO).';
-                errEl.classList.remove('hidden');
-              }
-              return;
-            }
-            const now = Date.now();
-            gameState = { gameStatus: 'STARTED', startedAt: gameState.startedAt || now };
-            teams.forEach((t) => {
-              if (!t.startedAt) t.startedAt = gameState.startedAt;
-            });
-            saveTeams();
-            saveGameState();
-            if ($('input-lobby-launch-code')) $('input-lobby-launch-code').value = '';
-            showToast('🚀 Treasure Hunt STARTED! Go find Stop 1!', 'success');
-            renderAll(true);
-            try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (err) {}
-          });
-        }
-
-        // Leave / Switch Team (Lobby & Active Hub)
         const leaveTeam = () => {
           activeTeamId = null;
           safeSet(STORAGE_KEY_ACTIVE, null);
@@ -3243,7 +3511,6 @@
         if ($('btn-switch-team')) $('btn-switch-team').addEventListener('click', leaveTeam);
         if ($('btn-hub-switch-team')) $('btn-hub-switch-team').addEventListener('click', leaveTeam);
 
-        // 2-Step Photo Inputs & Override
         if ($('input-qr-photo')) $('input-qr-photo').addEventListener('change', handleQrPhotoUpload);
         if ($('input-human-photo')) $('input-human-photo').addEventListener('change', handleHumanPhotoUpload);
         if ($('btn-step2-override')) {
@@ -3253,7 +3520,6 @@
           });
         }
 
-        // Demo / Testing Simulator Buttons
         if ($('btn-sim-qr-correct')) {
           $('btn-sim-qr-correct').addEventListener('click', () => {
             const team = getActiveTeam();
@@ -3284,7 +3550,6 @@
           });
         }
 
-        // Unscramble Buttons
         if ($('btn-unscramble-clear')) {
           $('btn-unscramble-clear').addEventListener('click', () => {
             unscrambleSelection = [];
@@ -3297,7 +3562,6 @@
           $('btn-unscramble-submit').addEventListener('click', handleUnscrambleSubmit);
         }
 
-        // Host PIN Gate & Mode Switching
         if ($('btn-footer-host-lock')) {
           $('btn-footer-host-lock').addEventListener('click', requestHostAccess);
         }
@@ -3327,15 +3591,11 @@
           });
         }
 
-        // Host Launch & Reset Controls
         if ($('btn-start-hunt')) {
           $('btn-start-hunt').addEventListener('click', () => {
             const now = Date.now();
             gameState = { gameStatus: 'STARTED', startedAt: now };
-            teams.forEach((t) => {
-              if (!t.startedAt) t.startedAt = now;
-            });
-            saveTeams();
+            // Only update gameState (never overwrite /teams) so newly registered teams are never lost
             saveGameState();
             showToast('🚀 Treasure Hunt STARTED! All lobbied teams are now live.', 'success');
             renderAll(true);
@@ -3359,7 +3619,6 @@
           });
         }
 
-        // Host Shareable Links, Base URL & Fullscreen QR Modal
         if ($('btn-save-base-url')) {
           $('btn-save-base-url').addEventListener('click', () => {
             const val = ($('input-host-base-url') ? $('input-host-base-url').value : '').trim();
@@ -3382,7 +3641,7 @@
           });
         }
         if ($('btn-save-cloud-url')) {
-          $('btn-save-cloud-url').addEventListener('click', () => {
+          $('btn-save-cloud-url').addEventListener('click', async () => {
             const raw = $('input-cloud-sync-url') ? $('input-cloud-sync-url').value : '';
             const normalized = normalizeCloudUrl(raw);
             if (!normalized) {
@@ -3392,17 +3651,22 @@
             cloudSyncUrl = normalized;
             safeSet(STORAGE_KEY_CLOUD_URL, cloudSyncUrl);
             lastBriefingQrUrl = '';
-            saveGameState();
-            saveTeams();
+            const res = await saveGameState();
+            await saveTeams();
             renderHostShareLinks();
             if (currentHostTab === 'qrkit') renderHostQrKit();
-            showToast('Multi-Device Cloud Sync connected! Links & QRs updated.', 'success');
+            if (res && res.ok) {
+              showToast('Firebase Realtime DB connected & verified!', 'success');
+            } else {
+              showToast('Connected URL saved, but Firebase write failed (HTTP ' + (res ? res.status : 0) + '). Check DB Rules.', 'error');
+            }
           });
         }
         if ($('btn-clear-cloud-url')) {
           $('btn-clear-cloud-url').addEventListener('click', () => {
             cloudSyncUrl = '';
             safeSet(STORAGE_KEY_CLOUD_URL, '');
+            setCloudErrorBanner('');
             lastBriefingQrUrl = '';
             renderHostShareLinks();
             if (currentHostTab === 'qrkit') renderHostQrKit();
@@ -3410,13 +3674,38 @@
           });
         }
 
-        ['host-player-url', 'host-command-url'].forEach((linkId) => {
-          if ($(linkId)) {
-            $(linkId).addEventListener('click', (e) => {
-              if ($(linkId).getAttribute('href') === '#set-hosted-url') {
+        if ($('btn-save-gemini-key')) {
+          $('btn-save-gemini-key').addEventListener('click', async () => {
+            const val = ($('input-gemini-key') ? $('input-gemini-key').value : '').trim();
+            geminiApiKey = val;
+            safeSet(STORAGE_KEY_GEMINI_KEY, geminiApiKey);
+            await saveCloudConfig();
+            renderHostShareLinks();
+            showToast(geminiApiKey ? 'Gemini AI Vision Judge enabled!' : 'Gemini key cleared (Auto-Accept active).', 'success');
+          });
+        }
+        if ($('btn-clear-gemini-key')) {
+          $('btn-clear-gemini-key').addEventListener('click', async () => {
+            geminiApiKey = '';
+            safeSet(STORAGE_KEY_GEMINI_KEY, '');
+            if ($('input-gemini-key')) $('input-gemini-key').value = '';
+            await saveCloudConfig();
+            renderHostShareLinks();
+            showToast('Gemini AI key cleared. Using Auto-Accept.', 'info');
+          });
+        }
+
+        if ($('btn-refresh-gallery')) {
+          $('btn-refresh-gallery').addEventListener('click', fetchCloudPhotosForHost);
+        }
+
+        ['host-player-url', 'host-command-url'].forEach((id) => {
+          const el = $(id);
+          if (el) {
+            el.addEventListener('click', (e) => {
+              if (el.getAttribute('href') === '#set-hosted-url') {
                 e.preventDefault();
-                showToast('Host this HTML file first and paste your live URL in Step 1 above.', 'info');
-                if ($('input-host-base-url')) $('input-host-base-url').focus();
+                showToast('Host this HTML file first, then paste your live URL in box #1 above.', 'info');
               }
             });
           }
@@ -3442,7 +3731,6 @@
           });
         }
 
-        // Host Tabs
         const setHostTab = (tab) => {
           currentHostTab = tab;
           ['leaderboard', 'gallery', 'qrkit'].forEach((name) => {
@@ -3450,6 +3738,7 @@
             if ($('host-panel-' + name)) $('host-panel-' + name).classList.toggle('hidden', name !== tab);
           });
           if (tab === 'qrkit') renderHostQrKit();
+          if (tab === 'gallery') fetchCloudPhotosForHost();
         };
         if ($('tab-leaderboard')) $('tab-leaderboard').addEventListener('click', () => setHostTab('leaderboard'));
         if ($('tab-gallery')) $('tab-gallery').addEventListener('click', () => setHostTab('gallery'));
@@ -3458,7 +3747,6 @@
         if ($('btn-seed-demo')) $('btn-seed-demo').addEventListener('click', seedDemoTeams);
         if ($('btn-print-qrkit')) $('btn-print-qrkit').addEventListener('click', () => window.print());
 
-        // Cross-tab storage sync
         window.addEventListener('storage', (e) => {
           if (e.key === STORAGE_KEY_TEAMS || e.key === STORAGE_KEY_STATE || e.key === STORAGE_KEY_VENUES) {
             teams = (safeGet(STORAGE_KEY_TEAMS, []) || []).map(normalizeTeam);
@@ -3493,13 +3781,15 @@
         renderCreateRosterInputs();
         bindEvents();
 
-        // Check URL parameters (?mode=host, #host, ?db=..., or ?s=A..E)
         let wantsHost = false;
         let scannedParamStation = null;
         try {
           const params = new URLSearchParams(window.location.search);
           if (params.get('mode') === 'host' || window.location.hash === '#host') {
             wantsHost = true;
+          }
+          if (params.get('demo') === '1') {
+            demoUrlEnabled = true;
           }
           const dbParam = normalizeCloudUrl(params.get('db'));
           if (dbParam) {
@@ -3512,9 +3802,7 @@
           }
         } catch (e) {}
 
-        if (cloudSyncUrl) {
-          pullCloudState();
-        }
+        pendingScannedStation = scannedParamStation;
 
         if (wantsHost) {
           if (isHostUnlocked()) {
@@ -3527,21 +3815,19 @@
           switchMode('player');
         }
 
-        // If player arrived directly via a Station QR link while hunt is live
-        if (scannedParamStation && currentMode === 'player' && gameState.gameStatus === 'STARTED') {
-          const team = getActiveTeam();
-          if (team && !team.finishedAt && team.currentStopIndex < 5) {
-            processStep1StationResult(scannedParamStation);
-          }
+        if (cloudSyncUrl) {
+          pullCloudState(true);
+        } else {
+          tryProcessPendingStationScan();
         }
 
-        // 1-second live timer & change-aware background sync
         let syncTick = 0;
         setInterval(() => {
           syncTick++;
           if (cloudSyncUrl && syncTick % 2 === 0) {
-            pullCloudState();
+            pullCloudState(syncTick % 10 === 0);
           }
+
           if (localStorageWritable) {
             try {
               const rawTeams = window.localStorage.getItem(STORAGE_KEY_TEAMS);
