@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>AI Client Software Engineering Lab Treasure Hunt at WV</title>
   <!-- Pure-JS QR decoder fallback for iOS Safari / iPhone & Firefox -->
   <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
@@ -54,19 +54,16 @@
       display: none !important;
     }
 
-    /* Visually hidden file input (avoids Android Chrome/WebView display:none camera bugs) */
+    /* Visually hidden file input (cross-compatible with Android Chrome, Samsung Internet, WebView & iOS Safari) */
     .sr-only-input {
-      position: absolute !important;
+      position: fixed !important;
+      top: 0 !important;
+      left: 0 !important;
       width: 1px !important;
       height: 1px !important;
-      padding: 0 !important;
-      margin: -1px !important;
+      opacity: 0.001 !important;
       overflow: hidden !important;
-      clip: rect(0, 0, 0, 0) !important;
-      white-space: nowrap !important;
-      border: 0 !important;
-      opacity: 0 !important;
-      pointer-events: none !important;
+      z-index: -1 !important;
     }
 
     /* Live In-Browser Camera QR Scanner (Primary on Android, Optional on iOS/Desktop) */
@@ -236,7 +233,7 @@
     .main-wrap {
       max-width: 1080px;
       margin: 0 auto;
-      padding: 20px 16px 48px;
+      padding: 20px 16px max(48px, env(safe-area-inset-bottom));
     }
 
     .player-container {
@@ -352,6 +349,13 @@
     .input-sm {
       padding: 8px 12px;
       font-size: 0.85rem;
+    }
+
+    /* Prevent iOS Safari auto-zoom on form field focus (requires >= 16px) */
+    @media (max-width: 768px) {
+      .input, .input-sm {
+        font-size: 16px;
+      }
     }
 
     /* ---------------- Buttons ---------------- */
@@ -1340,11 +1344,29 @@
                 <button id="btn-snap-live-qr" type="button" class="btn btn-primary btn-sm" style="flex: 2;">
                   📸 Snap &amp; Read QR
                 </button>
+                <button id="btn-torch-live-qr" type="button" class="btn btn-secondary btn-sm hidden" title="Toggle Flashlight">
+                  🔦 Flash
+                </button>
                 <button id="btn-close-live-qr" type="button" class="btn btn-secondary btn-sm" style="flex: 1;">
                   Close
                 </button>
               </div>
             </div>
+
+            <!-- Discreet Backup: Non-Spoiler Card Code (in case of broken camera / blocked WebView) -->
+            <details class="collapsible" style="margin-top: 10px;">
+              <summary>
+                <span>⌨️ Camera trouble? Enter Station Card Code</span>
+                <span>▼</span>
+              </summary>
+              <form id="form-station-card-code" style="display: flex; gap: 8px; margin-top: 8px;">
+                <input id="input-station-card-code" type="text" class="input input-sm font-mono" maxlength="10" placeholder="e.g. PRN-49" style="text-transform: uppercase;" />
+                <button type="submit" class="btn btn-navy btn-sm">Verify</button>
+              </form>
+              <div class="text-xs text-muted" style="margin-top: 4px;">
+                Type the 6-character code printed under the QR on the physical station card.
+              </div>
+            </details>
 
             <img id="qr-photo-preview" class="photo-preview hidden" alt="Station QR Preview" />
             <div id="step1-scanning-status" class="alert-box alert-warning hidden">
@@ -1524,11 +1546,23 @@
           <div class="flex-row">
             <input id="input-gemini-key" type="password" class="input input-sm" style="flex: 1;" placeholder="Leave blank for Auto-Accept (verify winners in Host Photo Gallery)" />
             <button id="btn-save-gemini-key" type="button" class="btn btn-primary btn-sm">Save Key</button>
+            <button id="btn-test-gemini-key" type="button" class="btn btn-navy btn-sm">Test Key</button>
             <button id="btn-clear-gemini-key" type="button" class="btn btn-secondary btn-sm">Clear</button>
           </div>
-          <div class="text-xs text-muted" style="margin-top: 4px;">
+          <div id="gemini-key-test-status" class="text-xs text-muted" style="margin-top: 4px;">
             When set, the Grumpy HP LaserJet AI inspects each human-shape photo live. Clear after the event.
           </div>
+        </div>
+
+        <div class="info-box" style="margin-bottom: 16px;">
+          <div class="flex-between">
+            <div>
+              <div class="form-label">4. Pre-Flight Compatibility &amp; API Diagnostics</div>
+              <div class="text-xs text-muted">Verify UI layout, Android/iOS camera &amp; QR decoders, Firebase RTDB, and Gemini API key live.</div>
+            </div>
+            <button id="btn-run-diagnostics" type="button" class="btn btn-secondary btn-sm">🧪 Run Tests</button>
+          </div>
+          <div id="host-diagnostics-output" class="hidden" style="margin-top: 10px; font-family: var(--font-mono); font-size: 0.74rem; line-height: 1.55;"></div>
         </div>
 
         <div class="grid-2" style="align-items: center;">
@@ -1700,6 +1734,7 @@
       const MAX_PLAYERS = 5;
       const FINAL_WORD = 'QRCODE';
       const DEFAULT_CLOUD_URL = 'https://treasurehunt-2c9e7-default-rtdb.firebaseio.com';
+      const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash'];
 
       const STORAGE_KEY_TEAMS = 'hp_th_teams_v2';
       const STORAGE_KEY_ACTIVE = 'hp_th_active_team_v2';
@@ -1713,6 +1748,7 @@
       const STATIONS = {
         A: {
           id: 'A',
+          cardCode: 'PRN-49',
           defaultVenue: 'Main Gate / Reception',
           letter: 'R',
           riddle: 'Like a print queue, everyone waits in line for me. I decide who gets processed, but I never print a thing. Where am I?',
@@ -1721,6 +1757,7 @@
         },
         B: {
           id: 'B',
+          cardCode: 'INK-82',
           defaultVenue: 'Pool / Lawn',
           letter: 'O',
           riddle: 'I hold people the way a tray holds paper, but when I get jammed, everyone gets wet. Where am I?',
@@ -1729,6 +1766,7 @@
         },
         C: {
           id: 'C',
+          cardCode: 'TON-31',
           defaultVenue: 'Big Tree / Garden',
           letter: 'Q',
           riddle: 'I make paper without any printer, and my sheets fall every autumn. Where am I?',
@@ -1737,6 +1775,7 @@
         },
         D: {
           id: 'D',
+          cardCode: 'JET-64',
           defaultVenue: 'Dining Area / Cafe',
           letter: 'E',
           riddle: 'Toner is black, ink is colourful, but I\'m what you refill at 4 PM. Where am I?',
@@ -1745,6 +1784,7 @@
         },
         E: {
           id: 'E',
+          cardCode: 'SPL-17',
           defaultVenue: 'Stage / Bonfire Pit',
           letter: 'C',
           riddle: 'Everyone sits facing me and waits for the output, just like a print job. Where am I?',
@@ -1897,7 +1937,8 @@
       function buildGameUrl(params) {
         const base = getBaseUrl();
         const merged = Object.assign({}, params || {});
-        if (cloudSyncUrl) {
+        // Only append ?db= if using a non-default Firebase URL (keeps Station QR codes 2x less dense & much faster to scan on Android)
+        if (cloudSyncUrl && cloudSyncUrl !== DEFAULT_CLOUD_URL) {
           merged.db = cloudSyncUrl;
         }
         try {
@@ -1961,8 +2002,8 @@
       function renderQrInto(containerEl, dataUrl, size) {
         if (!containerEl) return;
         const px = size || 220;
-        const primary = 'https://api.qrserver.com/v1/create-qr-code/?size=' + px + 'x' + px + '&margin=8&data=' + encodeURIComponent(dataUrl);
-        const secondary = 'https://quickchart.io/qr?size=' + px + 'x' + px + '&margin=2&text=' + encodeURIComponent(dataUrl);
+        const primary = 'https://api.qrserver.com/v1/create-qr-code/?size=' + px + 'x' + px + '&ecc=M&margin=12&data=' + encodeURIComponent(dataUrl);
+        const secondary = 'https://quickchart.io/qr?size=' + px + 'x' + px + '&ecLevel=M&margin=3&text=' + encodeURIComponent(dataUrl);
 
         containerEl.innerHTML = '';
         const img = document.createElement('img');
@@ -2022,6 +2063,7 @@
       let liveQrInterval = null;
       let liveQrBusy = false;
       let liveQrDetector = null;
+      let liveQrTorchOn = false;
 
       function detectDeviceOS() {
         try {
@@ -2847,6 +2889,7 @@
           liveQrInterval = null;
         }
         liveQrBusy = false;
+        liveQrTorchOn = false;
         if (liveQrStream) {
           try {
             liveQrStream.getTracks().forEach((t) => t.stop());
@@ -2858,12 +2901,16 @@
           try { video.pause(); } catch (e) {}
           video.srcObject = null;
         }
+        if ($('btn-torch-live-qr')) {
+          $('btn-torch-live-qr').classList.add('hidden');
+          $('btn-torch-live-qr').textContent = '🔦 Flash';
+        }
         if ($('live-qr-scanner-wrap')) {
           $('live-qr-scanner-wrap').classList.add('hidden');
         }
       }
 
-      function decodeQrFromCanvas(canvas) {
+      function decodeQrFromCanvas(canvas, tryHighContrast) {
         if (typeof window.jsQR !== 'function') return null;
         try {
           const ctx = canvas.getContext('2d', { willReadFrequently: true });
@@ -2871,6 +2918,29 @@
           const qr = window.jsQR(imageData.data, canvas.width, canvas.height, { inversionAttempts: 'attemptBoth' });
           if (qr && qr.data) {
             return extractStationIdFromText(qr.data);
+          }
+          if (tryHighContrast) {
+            // Boost contrast & binarize to help read dimly lit or glare-heavy Android photos
+            const d = imageData.data;
+            let sum = 0;
+            const totalPixels = d.length / 4;
+            for (let i = 0; i < d.length; i += 4) {
+              sum += (d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114);
+            }
+            const threshold = (sum / Math.max(1, totalPixels)) * 0.92;
+            const copy = new Uint8ClampedArray(d.length);
+            for (let i = 0; i < d.length; i += 4) {
+              const lum = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114;
+              const v = lum > threshold ? 255 : 0;
+              copy[i] = v;
+              copy[i + 1] = v;
+              copy[i + 2] = v;
+              copy[i + 3] = 255;
+            }
+            const qr2 = window.jsQR(copy, canvas.width, canvas.height, { inversionAttempts: 'attemptBoth' });
+            if (qr2 && qr2.data) {
+              return extractStationIdFromText(qr2.data);
+            }
           }
         } catch (e) {}
         return null;
@@ -2901,20 +2971,20 @@
             }
           }
 
-          // Tier 2: jsQR on full frame and center crop
+          // Tier 2: jsQR on full frame, 65% center crop, and 45% tight crop
           if (!detectedId && typeof window.jsQR === 'function') {
             const vw = video.videoWidth;
             const vh = video.videoHeight;
             const canvas = document.createElement('canvas');
             const ctx = canvas.getContext('2d', { willReadFrequently: true });
 
-            // Pass A: Scaled full frame
-            const targetW = Math.min(720, vw);
+            // Pass A: Full frame (up to 1080px wide for dense QRs)
+            const targetW = Math.min(1080, vw);
             const targetH = Math.max(1, Math.round((vh * targetW) / vw));
             canvas.width = targetW;
             canvas.height = targetH;
             ctx.drawImage(video, 0, 0, targetW, targetH);
-            detectedId = decodeQrFromCanvas(canvas);
+            detectedId = decodeQrFromCanvas(canvas, isManualSnap);
 
             // Pass B: 65% center crop (matches the blue reticle box)
             if (!detectedId) {
@@ -2922,10 +2992,22 @@
               const cropH = Math.round(vh * 0.65);
               const sx = Math.round((vw - cropW) / 2);
               const sy = Math.round((vh - cropH) / 2);
-              canvas.width = Math.min(540, cropW);
+              canvas.width = Math.min(720, cropW);
               canvas.height = Math.max(1, Math.round((cropH * canvas.width) / cropW));
               ctx.drawImage(video, sx, sy, cropW, cropH, 0, 0, canvas.width, canvas.height);
-              detectedId = decodeQrFromCanvas(canvas);
+              detectedId = decodeQrFromCanvas(canvas, true);
+            }
+
+            // Pass C: 42% tight center crop (when holding phone farther back)
+            if (!detectedId && isManualSnap) {
+              const cropW = Math.round(vw * 0.42);
+              const cropH = Math.round(vh * 0.42);
+              const sx = Math.round((vw - cropW) / 2);
+              const sy = Math.round((vh - cropH) / 2);
+              canvas.width = Math.min(640, cropW);
+              canvas.height = Math.max(1, Math.round((cropH * canvas.width) / cropW));
+              ctx.drawImage(video, sx, sy, cropW, cropH, 0, 0, canvas.width, canvas.height);
+              detectedId = decodeQrFromCanvas(canvas, true);
             }
           }
 
@@ -2934,10 +3016,25 @@
             processStep1StationResult(detectedId);
           } else if (isManualSnap) {
             const statusEl = $('live-qr-status');
-            if (statusEl) statusEl.textContent = 'No Station QR detected yet — hold steady & center the QR inside the blue box.';
+            if (statusEl) statusEl.textContent = 'No Station QR detected yet — move closer, fill the blue box, or tap Flash.';
           }
         } finally {
           liveQrBusy = false;
+        }
+      }
+
+      async function toggleLiveQrTorch() {
+        if (!liveQrStream) return;
+        const track = liveQrStream.getVideoTracks()[0];
+        if (!track || typeof track.applyConstraints !== 'function') return;
+        try {
+          liveQrTorchOn = !liveQrTorchOn;
+          await track.applyConstraints({ advanced: [{ torch: liveQrTorchOn }] });
+          if ($('btn-torch-live-qr')) {
+            $('btn-torch-live-qr').textContent = liveQrTorchOn ? '🔦 Flash ON' : '🔦 Flash';
+          }
+        } catch (e) {
+          liveQrTorchOn = false;
         }
       }
 
@@ -2946,9 +3043,17 @@
         const errBox = $('step1-error-box');
         if (errBox) errBox.classList.add('hidden');
 
+        if (!window.isSecureContext) {
+          if (errBox) {
+            errBox.textContent = 'Android live camera requires HTTPS. Please open the https:// link, upload a QR photo, or enter the Station Card Code below.';
+            errBox.classList.remove('hidden');
+          }
+          return;
+        }
+
         if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
           if (errBox) {
-            errBox.textContent = 'Live camera requires HTTPS. Please use the "Upload / Take QR Photo" button below.';
+            errBox.textContent = 'Live camera is unavailable in this browser. Open in Chrome, upload a QR photo, or enter the Station Card Code below.';
             errBox.classList.remove('hidden');
           }
           return;
@@ -2960,8 +3065,9 @@
         if (wrap) wrap.classList.remove('hidden');
         if (statusEl) statusEl.textContent = 'Starting rear camera...';
 
-        // Progressive camera constraints for maximum Android compatibility
+        // Progressive camera constraints for maximum Android compatibility (prefer primary autofocus rear lens)
         const constraintAttempts = [
+          { video: { facingMode: { exact: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
           { video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
           { video: { facingMode: 'environment' }, audio: false },
           { video: true, audio: false }
@@ -2978,14 +3084,33 @@
         if (!stream) {
           stopLiveQrScanner();
           if (errBox) {
-            errBox.textContent = 'Camera permission was blocked or unavailable. Allow camera access or tap "Upload / Take QR Photo" below.';
+            errBox.textContent = 'Camera permission was blocked or unavailable. Allow camera access in browser settings, upload a QR photo, or enter the Station Card Code below.';
             errBox.classList.remove('hidden');
           }
           return;
         }
 
         liveQrStream = stream;
+
+        // Enable continuous autofocus & check torch capability on Android rear cameras
+        try {
+          const track = stream.getVideoTracks()[0];
+          if (track && typeof track.getCapabilities === 'function') {
+            const caps = track.getCapabilities();
+            if (caps && Array.isArray(caps.focusMode) && caps.focusMode.indexOf('continuous') !== -1) {
+              track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
+            }
+            if (caps && caps.torch && $('btn-torch-live-qr')) {
+              $('btn-torch-live-qr').classList.remove('hidden');
+            }
+          }
+        } catch (e) {}
+
         if (video) {
+          video.setAttribute('playsinline', 'true');
+          video.setAttribute('autoplay', 'true');
+          video.setAttribute('muted', 'true');
+          video.muted = true;
           video.srcObject = stream;
           try { await video.play(); } catch (e) {}
         }
@@ -3032,23 +3157,25 @@
         if (paramMatch) return paramMatch[1].toUpperCase();
         const stationMatch = text.match(/\bSTATION[\s:_-]*([A-E])\b/i);
         if (stationMatch) return stationMatch[1].toUpperCase();
+        // Match opaque Station Card Codes (e.g. PRN-49)
+        const upperClean = text.toUpperCase().replace(/\s+/g, '');
+        const stationIds = Object.keys(STATIONS);
+        for (let i = 0; i < stationIds.length; i++) {
+          const st = STATIONS[stationIds[i]];
+          if (st.cardCode && (upperClean === st.cardCode || upperClean === st.cardCode.replace('-', ''))) {
+            return st.id;
+          }
+        }
         if (/^[A-E]$/i.test(text)) return text.toUpperCase();
         return null;
       }
 
-      async function detectStationFromQrImage(dataUrl) {
-        const img = new Image();
-        await new Promise((res, rej) => {
-          img.onload = res;
-          img.onerror = rej;
-          img.src = dataUrl;
-        });
-
-        // Tier 1: Native BarcodeDetector (Chrome / Android — guarded)
+      async function detectStationFromQrSource(imgSource, fallbackDataUrl) {
+        // Tier 1: Native BarcodeDetector on FULL-RESOLUTION image/bitmap (no pre-compression loss on Android)
         if (typeof window.BarcodeDetector === 'function') {
           try {
             const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
-            const codes = await detector.detect(img);
+            const codes = await detector.detect(imgSource);
             for (let i = 0; i < codes.length; i++) {
               const stId = extractStationIdFromText(codes[i].rawValue);
               if (stId) return stId;
@@ -3056,112 +3183,230 @@
           } catch (e) {}
         }
 
-        // Tier 2: Pure-JS jsQR Decoder (Multi-scale + Center Crop for Android & iOS photos)
+        // Tier 2: Pure-JS jsQR Decoder (High-res + Medium + Center Crops + High-Contrast for Android & iOS)
         if (typeof window.jsQR === 'function') {
           try {
             const canvas = document.createElement('canvas');
             const ctx = canvas.getContext('2d', { willReadFrequently: true });
-            const iw = img.naturalWidth || img.width;
-            const ih = img.naturalHeight || img.height;
+            const iw = imgSource.naturalWidth || imgSource.width;
+            const ih = imgSource.naturalHeight || imgSource.height;
 
-            // Pass 1 & 2: Full frame at native/1000px and 600px
-            const widths = [Math.min(1000, iw), Math.min(600, iw)];
+            // Pass 1 & 2: Full frame at up to 1400px and 800px
+            const widths = [Math.min(1400, iw), Math.min(800, iw)];
             for (let pass = 0; pass < widths.length; pass++) {
               const w = Math.max(1, Math.round(widths[pass]));
               const h = Math.max(1, Math.round((ih * w) / Math.max(1, iw)));
               canvas.width = w;
               canvas.height = h;
-              ctx.drawImage(img, 0, 0, w, h);
-              const stId = decodeQrFromCanvas(canvas);
+              ctx.drawImage(imgSource, 0, 0, w, h);
+              const stId = decodeQrFromCanvas(canvas, pass === 1);
               if (stId) return stId;
             }
 
-            // Pass 3: 65% center crop (helps when printed QR card is surrounded by background)
-            const cropW = Math.max(1, Math.round(iw * 0.65));
-            const cropH = Math.max(1, Math.round(ih * 0.65));
-            const sx = Math.round((iw - cropW) / 2);
-            const sy = Math.round((ih - cropH) / 2);
-            canvas.width = Math.min(640, cropW);
-            canvas.height = Math.max(1, Math.round((cropH * canvas.width) / cropW));
-            ctx.drawImage(img, sx, sy, cropW, cropH, 0, 0, canvas.width, canvas.height);
-            const croppedId = decodeQrFromCanvas(canvas);
-            if (croppedId) return croppedId;
+            // Pass 3 & 4: 65% and 45% center crops (handles QR cards photographed from a few feet away)
+            const cropRatios = [0.65, 0.45];
+            for (let c = 0; c < cropRatios.length; c++) {
+              const ratio = cropRatios[c];
+              const cropW = Math.max(1, Math.round(iw * ratio));
+              const cropH = Math.max(1, Math.round(ih * ratio));
+              const sx = Math.round((iw - cropW) / 2);
+              const sy = Math.round((ih - cropH) / 2);
+              canvas.width = Math.min(900, cropW);
+              canvas.height = Math.max(1, Math.round((cropH * canvas.width) / cropW));
+              ctx.drawImage(imgSource, sx, sy, cropW, cropH, 0, 0, canvas.width, canvas.height);
+              const croppedId = decodeQrFromCanvas(canvas, true);
+              if (croppedId) return croppedId;
+            }
           } catch (e) {}
         }
 
         // Tier 3: Optional Gemini Vision API fallback
         const apiKey = getActiveGeminiKey();
-        if (apiKey) {
-          try {
-            const base64 = dataUrl.split(',')[1];
-            const res = await fetch(
-              'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=' + encodeURIComponent(apiKey),
-              {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  contents: [{
-                    parts: [
-                      { text: 'Read the Station QR card in this image. Reply with ONLY one uppercase letter A, B, C, D, or E for the station code, or NONE if unreadable.' },
-                      { inlineData: { mimeType: 'image/jpeg', data: base64 } }
-                    ]
-                  }]
-                })
-              }
-            );
-            if (res.ok) {
-              const json = await res.json();
-              const txt = json && json.candidates && json.candidates[0] && json.candidates[0].content && json.candidates[0].content.parts && json.candidates[0].content.parts[0] ? json.candidates[0].content.parts[0].text : '';
-              const stId = extractStationIdFromText(txt);
-              if (stId) return stId;
-            }
-          } catch (e) {}
+        if (apiKey && fallbackDataUrl) {
+          const base64 = fallbackDataUrl.split(',')[1];
+          const res = await callGeminiApi(apiKey, [
+            { text: 'Read the Station QR card in this image. Reply with ONLY one uppercase letter A, B, C, D, or E for the station code, or NONE if unreadable.' },
+            { inlineData: { mimeType: 'image/jpeg', data: base64 } }
+          ]);
+          if (res.ok && res.text) {
+            const stId = extractStationIdFromText(res.text);
+            if (stId) return stId;
+          }
         }
 
         return null;
       }
 
-      async function verifyHumanShapeWithAI(dataUrl, targetLetter) {
-        const apiKey = getActiveGeminiKey();
-        if (apiKey) {
+      async function callGeminiApi(apiKey, parts, generationConfig) {
+        const key = String(apiKey || '').trim();
+        if (!key) return { ok: false, status: 0, error: 'No Gemini API key configured.' };
+
+        let lastErr = { ok: false, status: 0, error: 'Unknown Gemini API error.' };
+        for (let i = 0; i < GEMINI_MODELS.length; i++) {
+          const model = GEMINI_MODELS[i];
           try {
-            const base64 = dataUrl.split(',')[1];
-            const prompt =
-              'You are the Grumpy HP Smart LaserJet AI Judge for a corporate treasure hunt. ' +
-              'Inspect this photo and check if the people/hands are clearly forming the uppercase letter "' + targetLetter + '". ' +
-              'Respond ONLY in valid JSON: {"passed": true/false, "comment": "one witty printer-themed sentence"}.';
+            const body = { contents: [{ parts: parts }] };
+            if (generationConfig) body.generationConfig = generationConfig;
             const res = await fetch(
-              'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=' + encodeURIComponent(apiKey),
+              'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent?key=' + encodeURIComponent(key),
               {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  contents: [{
-                    parts: [
-                      { text: prompt },
-                      { inlineData: { mimeType: 'image/jpeg', data: base64 } }
-                    ]
-                  }],
-                  generationConfig: { responseMimeType: 'application/json' }
-                })
+                body: JSON.stringify(body)
               }
             );
+            const json = await res.json().catch(() => ({}));
             if (res.ok) {
-              const json = await res.json();
-              const rawText = json.candidates[0].content.parts[0].text;
-              const parsed = JSON.parse(rawText);
+              const text = json && json.candidates && json.candidates[0] && json.candidates[0].content && json.candidates[0].content.parts && json.candidates[0].content.parts[0]
+                ? String(json.candidates[0].content.parts[0].text || '')
+                : '';
+              return { ok: true, status: res.status, text: text, model: model };
+            }
+            const errMsg = (json && json.error && json.error.message) ? json.error.message : ('HTTP ' + res.status);
+            lastErr = { ok: false, status: res.status, error: errMsg, model: model };
+            // Only retry next model on 404 (model not found); fail fast on invalid key (400/403) or rate limit (429)
+            if (res.status !== 404) break;
+          } catch (e) {
+            lastErr = { ok: false, status: 0, error: (e && e.message) ? e.message : 'Network error' };
+          }
+        }
+        return lastErr;
+      }
+
+      async function verifyHumanShapeWithAI(dataUrl, targetLetter) {
+        const apiKey = getActiveGeminiKey();
+        if (apiKey) {
+          const base64 = dataUrl.split(',')[1];
+          const prompt =
+            'You are the Grumpy HP Smart LaserJet AI Judge for a corporate treasure hunt. ' +
+            'Inspect this photo and check if the people/hands are clearly forming the uppercase letter "' + targetLetter + '". ' +
+            'Respond ONLY in valid JSON: {"passed": true/false, "comment": "one witty printer-themed sentence"}.';
+
+          const res = await callGeminiApi(
+            apiKey,
+            [
+              { text: prompt },
+              { inlineData: { mimeType: 'image/jpeg', data: base64 } }
+            ],
+            { responseMimeType: 'application/json' }
+          );
+
+          if (res.ok && res.text) {
+            try {
+              const cleaned = res.text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+              const parsed = JSON.parse(cleaned);
               return {
                 passed: Boolean(parsed.passed),
                 comment: String(parsed.comment || 'HP LaserJet AI processed your proof photo.')
               };
-            }
-          } catch (e) {}
+            } catch (e) {}
+          }
+
+          return {
+            passed: false,
+            comment: 'HP LaserJet AI offline (' + (res.error || 'connection error') + '). Retake or use Host/Test Override.'
+          };
         }
 
         return {
           passed: true,
           comment: 'HP Smart LaserJet Judge: Crisp alignment! That "' + targetLetter + '" passed with zero toner smudges.'
         };
+      }
+
+      async function testGeminiApiKey() {
+        const statusEl = $('gemini-key-test-status');
+        const inputVal = ($('input-gemini-key') ? $('input-gemini-key').value : '').trim();
+        const keyToTest = inputVal || getActiveGeminiKey();
+        if (!keyToTest) {
+          if (statusEl) {
+            statusEl.style.color = 'var(--hp-warning)';
+            statusEl.textContent = '⚠️ Paste a Gemini API key first (or leave blank to use Auto-Accept mode).';
+          }
+          showToast('No Gemini API key entered to test.', 'info');
+          return { ok: false, skipped: true, detail: 'No key configured (Auto-Accept active)' };
+        }
+        if (statusEl) {
+          statusEl.style.color = 'var(--hp-blue-dark)';
+          statusEl.textContent = '🔄 Testing Gemini API key...';
+        }
+        const res = await callGeminiApi(keyToTest, [{ text: 'Reply with ONLY the word READY.' }]);
+        if (res.ok) {
+          if (statusEl) {
+            statusEl.style.color = 'var(--hp-success)';
+            statusEl.textContent = '✅ Gemini API key verified! Model: ' + res.model + ' (Response: ' + res.text.trim().slice(0, 24) + ')';
+          }
+          showToast('Gemini API key verified (' + res.model + ')!', 'success');
+          return { ok: true, detail: res.model + ' OK' };
+        } else {
+          if (statusEl) {
+            statusEl.style.color = 'var(--hp-danger)';
+            statusEl.textContent = '❌ Gemini API test failed (' + (res.status || 'network') + '): ' + res.error;
+          }
+          showToast('Gemini API key test failed: ' + res.error, 'error');
+          return { ok: false, detail: res.error };
+        }
+      }
+
+      async function runCompatibilityDiagnostics() {
+        const out = $('host-diagnostics-output');
+        if (!out) return;
+        out.classList.remove('hidden');
+        out.innerHTML = 'Running UI, Android/iOS, QR, Firebase &amp; Gemini diagnostics...';
+
+        const results = [];
+        const add = (pass, label, detail) => {
+          results.push((pass === true ? '✅ ' : (pass === 'warn' ? '⚠️ ' : '❌ ')) + '<strong>' + escapeHtml(label) + ':</strong> ' + escapeHtml(detail));
+        };
+
+        // 1. UI & Core DOM Integrity
+        const requiredIds = [
+          'player-register', 'player-lobby', 'player-hub', 'input-qr-photo', 'input-human-photo',
+          'btn-open-live-qr', 'live-qr-video', 'form-station-card-code', 'host-leaderboard-body'
+        ];
+        const missingIds = requiredIds.filter((id) => !$(id));
+        add(missingIds.length === 0, 'UI DOM Integrity', missingIds.length === 0 ? 'All core Player & Host views present' : ('Missing: ' + missingIds.join(', ')));
+
+        // 2. OS Detection & Input Compatibility (Android / iOS)
+        const qrInput = $('input-qr-photo');
+        const hasCapture = qrInput ? qrInput.hasAttribute('capture') : false;
+        const srStyle = qrInput ? window.getComputedStyle(qrInput) : null;
+        const safeHidden = srStyle && srStyle.display !== 'none';
+        add(safeHidden, 'File Input Visibility (Android/iOS)', 'OS=' + deviceOS.toUpperCase() + ', display=' + (srStyle ? srStyle.display : 'n/a') + ', capture=' + (hasCapture ? 'environment (iOS)' : 'removed (Android/Desktop)'));
+
+        // 3. Camera & HTTPS Secure Context
+        const hasMedia = !!(navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function');
+        add(window.isSecureContext && hasMedia ? true : 'warn', 'Live Camera API (Android/iOS)', (window.isSecureContext ? 'HTTPS Secure' : 'Non-HTTPS (camera blocked on mobile)') + ', getUserMedia=' + (hasMedia ? 'available' : 'unavailable'));
+
+        // 4. QR Decoders (BarcodeDetector + jsQR)
+        const hasJsQr = typeof window.jsQR === 'function';
+        const hasNativeQr = typeof window.BarcodeDetector === 'function';
+        add(hasJsQr || hasNativeQr, 'QR Code Decoders', 'jsQR=' + (hasJsQr ? 'loaded (iOS/Android/Firefox)' : 'missing') + ', BarcodeDetector=' + (hasNativeQr ? 'available' : 'not supported (using jsQR)'));
+
+        // 5. Card Code & URL Parser Unit Check
+        const parserOk =
+          extractStationIdFromText('https://example.com/?s=C') === 'C' &&
+          extractStationIdFromText('PRN-49') === 'A' &&
+          extractStationIdFromText('SPL-17') === 'E';
+        add(parserOk, 'QR & Card Code Parser', parserOk ? 'URL (?s=A-E) & Card Codes (PRN-49..SPL-17) verified' : 'Parser mismatch');
+
+        // 6. Firebase RTDB Connectivity
+        if (cloudSyncUrl) {
+          try {
+            const fbRes = await fetch(cloudSyncUrl + '/hp_wv_hunt/gameState.json', { cache: 'no-store' });
+            add(fbRes.ok, 'Firebase RTDB Sync', fbRes.ok ? ('Connected (HTTP ' + fbRes.status + ')') : ('Failed HTTP ' + fbRes.status));
+          } catch (e) {
+            add(false, 'Firebase RTDB Sync', 'Network error reaching ' + cloudSyncUrl);
+          }
+        } else {
+          add('warn', 'Firebase RTDB Sync', 'Not configured (Local Browser sync only)');
+        }
+
+        // 7. Gemini API Key Check
+        const gRes = await testGeminiApiKey();
+        add(gRes.ok ? true : (gRes.skipped ? 'warn' : false), 'Gemini Vision API', gRes.detail);
+
+        out.innerHTML = results.map((r) => '<div>' + r + '</div>').join('');
       }
 
       function tryProcessPendingStationScan() {
@@ -3251,21 +3496,62 @@
         if (errBox) errBox.classList.add('hidden');
         if (statusEl) statusEl.classList.remove('hidden');
 
+        let objUrl = null;
         try {
-          const dataUrl = await compressImageFile(file, 900, 0.8);
+          // Load full-resolution image directly for scanning (prevents JPEG compression from blurring QR modules on Android)
+          let fullSource = null;
+          if (typeof window.createImageBitmap === 'function') {
+            try {
+              fullSource = await window.createImageBitmap(file);
+            } catch (err) {
+              fullSource = null;
+            }
+          }
+
+          const previewDataUrl = await compressImageFile(file, 720, 0.75);
           if (preview) {
-            preview.src = dataUrl;
+            preview.src = previewDataUrl;
             preview.classList.remove('hidden');
           }
-          const detectedId = await detectStationFromQrImage(dataUrl);
+
+          if (!fullSource) {
+            fullSource = await new Promise((res, rej) => {
+              const img = new Image();
+              if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+                objUrl = URL.createObjectURL(file);
+                img.onload = () => res(img);
+                img.onerror = () => {
+                  img.onload = () => res(img);
+                  img.onerror = rej;
+                  img.src = previewDataUrl;
+                };
+                img.src = objUrl;
+              } else {
+                img.onload = () => res(img);
+                img.onerror = rej;
+                img.src = previewDataUrl;
+              }
+            });
+          }
+
+          const detectedId = await detectStationFromQrSource(fullSource, previewDataUrl);
+          if (fullSource && typeof fullSource.close === 'function') {
+            try { fullSource.close(); } catch (err) {}
+          }
           if (statusEl) statusEl.classList.add('hidden');
           processStep1StationResult(detectedId);
         } catch (err) {
           if (statusEl) statusEl.classList.add('hidden');
           if (errBox) {
-            errBox.textContent = 'Could not process QR photo. Please try again.';
+            errBox.textContent = 'Could not process QR photo. Try the Live QR Camera Scanner or enter the Station Card Code below.';
             errBox.classList.remove('hidden');
           }
+        } finally {
+          if (objUrl) {
+            try { URL.revokeObjectURL(objUrl); } catch (err) {}
+          }
+          // Reset input so Android always fires change even if retaking/re-picking
+          try { e.target.value = ''; } catch (err) {}
         }
       }
 
@@ -3316,6 +3602,8 @@
             feedbackEl.classList.remove('hidden');
           }
           if (overrideBtn && pendingHumanPhotoDataUrl) overrideBtn.classList.remove('hidden');
+        } finally {
+          try { e.target.value = ''; } catch (err) {}
         }
       }
 
@@ -3651,7 +3939,8 @@
             '<h3>STATION ' + id + '</h3>' +
             '<div id="qr-venue-label-' + id + '" class="text-sm font-bold" style="color: var(--hp-blue-dark);">' + escapeHtml(venueNames[id] || STATIONS[id].defaultVenue) + '</div>' +
             '<div id="qr-box-station-' + id + '" class="qr-box"></div>' +
-            '<div class="font-mono text-xs text-muted">SNAP PHOTO IN APP TO REVEAL SEQUENCE LETTER</div>';
+            '<div class="badge badge-gray" style="font-size: 0.78rem;">CARD CODE: ' + escapeHtml(STATIONS[id].cardCode) + '</div>' +
+            '<div class="font-mono text-xs text-muted">SCAN IN APP TO REVEAL SEQUENCE LETTER</div>';
           cards.appendChild(card);
           renderQrInto($('qr-box-station-' + id), stationUrl, 224);
         });
@@ -3895,6 +4184,18 @@
         if ($('btn-open-live-qr')) $('btn-open-live-qr').addEventListener('click', startLiveQrScanner);
         if ($('btn-snap-live-qr')) $('btn-snap-live-qr').addEventListener('click', () => scanVideoFrameForQr(true));
         if ($('btn-close-live-qr')) $('btn-close-live-qr').addEventListener('click', stopLiveQrScanner);
+        if ($('btn-torch-live-qr')) $('btn-torch-live-qr').addEventListener('click', toggleLiveQrTorch);
+        if ($('form-station-card-code')) {
+          $('form-station-card-code').addEventListener('submit', (e) => {
+            e.preventDefault();
+            const inp = $('input-station-card-code');
+            const raw = inp ? inp.value.trim() : '';
+            if (!raw) return;
+            const stId = extractStationIdFromText(raw);
+            if (inp) inp.value = '';
+            processStep1StationResult(stId);
+          });
+        }
         if ($('input-human-photo')) $('input-human-photo').addEventListener('change', handleHumanPhotoUpload);
         if ($('btn-step2-override')) {
           $('btn-step2-override').addEventListener('click', () => {
@@ -4067,16 +4368,33 @@
             showToast(geminiApiKey ? 'Gemini AI Vision Judge enabled!' : 'Gemini key cleared (Auto-Accept active).', 'success');
           });
         }
+        if ($('btn-test-gemini-key')) {
+          $('btn-test-gemini-key').addEventListener('click', testGeminiApiKey);
+        }
+        if ($('btn-run-diagnostics')) {
+          $('btn-run-diagnostics').addEventListener('click', runCompatibilityDiagnostics);
+        }
         if ($('btn-clear-gemini-key')) {
           $('btn-clear-gemini-key').addEventListener('click', async () => {
             geminiApiKey = '';
             safeSet(STORAGE_KEY_GEMINI_KEY, '');
             if ($('input-gemini-key')) $('input-gemini-key').value = '';
+            if ($('gemini-key-test-status')) {
+              $('gemini-key-test-status').style.color = '';
+              $('gemini-key-test-status').textContent = 'When set, the Grumpy HP LaserJet AI inspects each human-shape photo live. Clear after the event.';
+            }
             await saveCloudConfig();
             renderHostShareLinks();
             showToast('Gemini AI key cleared. Using Auto-Accept.', 'info');
           });
         }
+
+        // Release camera stream cleanly when Android/iOS user switches apps or locks screen
+        document.addEventListener('visibilitychange', () => {
+          if (document.hidden && liveQrStream) {
+            stopLiveQrScanner();
+          }
+        });
 
         if ($('btn-refresh-gallery')) {
           $('btn-refresh-gallery').addEventListener('click', fetchCloudPhotosForHost);
