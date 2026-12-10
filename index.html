@@ -3231,6 +3231,17 @@
         if (apiKey && fallbackDataUrl) {
           const base64 = fallbackDataUrl.split(',')[1];
           const res = await callGeminiApi(apiKey, [
+            { text: 'Read the QR code or station card code in this photo and return ONLY the station letter (A, B, C, D, or E) or card code. If none is found, reply NONE.' },
+            { inlineData: { mimeType: 'image/jpeg', data: base64 } }
+          ]);
+          if (res.ok && res.text) {
+            const stId = extractStationIdFromText(res.text);
+            if (stId) return stId;
+          }
+        }
+        return null;
+      }
+
       function isQuotaError(status, errMsg) {
         if (status === 429) return true;
         return /quota|resource_exhausted|rate[\s_-]?limit|too many requests|limit exceeded/i.test(String(errMsg || ''));
