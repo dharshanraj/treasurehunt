@@ -1734,7 +1734,7 @@
       const MAX_PLAYERS = 5;
       const FINAL_WORD = 'QRCODE';
       const DEFAULT_CLOUD_URL = 'https://treasurehunt-2c9e7-default-rtdb.firebaseio.com';
-      const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+      const GEMINI_MODELS = ['models/gemini-3.8-flash', 'models/gemini-2.5-flash'];
 
       const STORAGE_KEY_TEAMS = 'hp_th_teams_v2';
       const STORAGE_KEY_ACTIVE = 'hp_th_active_team_v2';
@@ -2198,6 +2198,12 @@
         ['qr-photo-preview', 'human-photo-preview', 'step1-scanning-status', 'step1-error-box', 'step2-scanning-status', 'step2-feedback-box', 'btn-step2-override', 'unscramble-error'].forEach((id) => {
           if ($(id)) $(id).classList.add('hidden');
         });
+        const overrideBtn = $('btn-step2-override');
+        if (overrideBtn) {
+          overrideBtn.textContent = 'Host / Test Override — Accept Photo';
+          overrideBtn.className = 'btn btn-secondary btn-sm btn-full hidden';
+          overrideBtn.dataset.manualVerify = '0';
+        }
         if ($('input-qr-photo')) $('input-qr-photo').value = '';
         if ($('input-human-photo')) $('input-human-photo').value = '';
       }
@@ -3225,16 +3231,9 @@
         if (apiKey && fallbackDataUrl) {
           const base64 = fallbackDataUrl.split(',')[1];
           const res = await callGeminiApi(apiKey, [
-            { text: 'Read the Station QR card in this image. Reply with ONLY one uppercase letter A, B, C, D, or E for the station code, or NONE if unreadable.' },
-            { inlineData: { mimeType: 'image/jpeg', data: base64 } }
-          ]);
-          if (res.ok && res.text) {
-            const stId = extractStationIdFromText(res.text);
-            if (stId) return stId;
-          }
-        }
-
-        return null;
+      function isQuotaError(status, errMsg) {
+        if (status === 429) return true;
+        return /quota|resource_exhausted|rate[\s_-]?limit|too many requests|limit exceeded/i.test(String(errMsg || ''));
       }
 
       async function callGeminiApi(apiKey, parts, generationConfig) {
@@ -3244,11 +3243,12 @@
         let lastErr = { ok: false, status: 0, error: 'Unknown Gemini API error.' };
         for (let i = 0; i < GEMINI_MODELS.length; i++) {
           const model = GEMINI_MODELS[i];
+          const modelPath = model.indexOf('models/') === 0 ? model : ('models/' + model);
           try {
             const body = { contents: [{ parts: parts }] };
             if (generationConfig) body.generationConfig = generationConfig;
             const res = await fetch(
-              'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent?key=' + encodeURIComponent(key),
+              'https://generativelanguage.googleapis.com/v1beta/' + modelPath + ':generateContent?key=' + encodeURIComponent(key),
               {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -3260,11 +3260,11 @@
               const text = json && json.candidates && json.candidates[0] && json.candidates[0].content && json.candidates[0].content.parts && json.candidates[0].content.parts[0]
                 ? String(json.candidates[0].content.parts[0].text || '')
                 : '';
-              return { ok: true, status: res.status, text: text, model: model };
+              return { ok: true, status: res.status, text: text, model: modelPath };
             }
             const errMsg = (json && json.error && json.error.message) ? json.error.message : ('HTTP ' + res.status);
-            lastErr = { ok: false, status: res.status, error: errMsg, model: model };
-            // Only retry next model on 404 (model not found); fail fast on invalid key (400/403) or rate limit (429)
+            lastErr = { ok: false, status: res.status, error: errMsg, model: modelPath };
+            // Only retry next model on 404 (model not found); fail fast on invalid key (400/403) or quota/rate limit (429)
             if (res.status !== 404) break;
           } catch (e) {
             lastErr = { ok: false, status: 0, error: (e && e.message) ? e.message : 'Network error' };
@@ -3297,19 +3297,25 @@
               const parsed = JSON.parse(cleaned);
               return {
                 passed: Boolean(parsed.passed),
+                quotaExceeded: false,
                 comment: String(parsed.comment || 'HP LaserJet AI processed your proof photo.')
               };
             } catch (e) {}
           }
 
+          const quotaExceeded = isQuotaError(res.status, res.error);
           return {
             passed: false,
-            comment: 'HP LaserJet AI offline (' + (res.error || 'connection error') + '). Retake or use Host/Test Override.'
+            quotaExceeded: quotaExceeded,
+            comment: quotaExceeded
+              ? 'HP LaserJet AI quota reached (' + (res.error || '429') + '). Please submit your photo for manual verification.'
+              : 'HP LaserJet AI offline (' + (res.error || 'connection error') + '). Retake or use Host/Test Override.'
           };
         }
 
         return {
           passed: true,
+          quotaExceeded: false,
           comment: 'HP Smart LaserJet Judge: Crisp alignment! That "' + targetLetter + '" passed with zero toner smudges.'
         };
       }
@@ -3570,7 +3576,12 @@
         const overrideBtn = $('btn-step2-override');
 
         if (feedbackEl) feedbackEl.classList.add('hidden');
-        if (overrideBtn) overrideBtn.classList.add('hidden');
+        if (overrideBtn) {
+          overrideBtn.classList.add('hidden');
+          overrideBtn.textContent = 'Host / Test Override — Accept Photo';
+          overrideBtn.className = 'btn btn-secondary btn-sm btn-full hidden';
+          overrideBtn.dataset.manualVerify = '0';
+        }
         if (statusEl) statusEl.classList.remove('hidden');
 
         try {
@@ -3588,11 +3599,21 @@
             acceptStep2HumanProof(dataUrl, verdict.comment);
           } else {
             if (feedbackEl) {
-              feedbackEl.className = 'alert-box alert-error';
+              feedbackEl.className = verdict.quotaExceeded ? 'alert-box alert-warning' : 'alert-box alert-error';
               feedbackEl.textContent = '🖨️ ' + verdict.comment;
               feedbackEl.classList.remove('hidden');
             }
-            if (overrideBtn) overrideBtn.classList.remove('hidden');
+            if (overrideBtn) {
+              if (verdict.quotaExceeded) {
+                overrideBtn.textContent = 'Submit Photo for Manual Verification';
+                overrideBtn.className = 'btn btn-primary btn-sm btn-full';
+                overrideBtn.dataset.manualVerify = '1';
+              } else {
+                overrideBtn.textContent = 'Host / Test Override — Accept Photo';
+                overrideBtn.className = 'btn btn-secondary btn-sm btn-full';
+                overrideBtn.dataset.manualVerify = '0';
+              }
+            }
           }
         } catch (err) {
           if (statusEl) statusEl.classList.add('hidden');
@@ -3601,7 +3622,11 @@
             feedbackEl.textContent = 'Could not process photo. Please retake or use override.';
             feedbackEl.classList.remove('hidden');
           }
-          if (overrideBtn && pendingHumanPhotoDataUrl) overrideBtn.classList.remove('hidden');
+          if (overrideBtn && pendingHumanPhotoDataUrl) {
+            overrideBtn.textContent = 'Host / Test Override — Accept Photo';
+            overrideBtn.className = 'btn btn-secondary btn-sm btn-full';
+            overrideBtn.dataset.manualVerify = '0';
+          }
         } finally {
           try { e.target.value = ''; } catch (err) {}
         }
@@ -4200,7 +4225,11 @@
         if ($('btn-step2-override')) {
           $('btn-step2-override').addEventListener('click', () => {
             if (!pendingHumanPhotoDataUrl) return;
-            acceptStep2HumanProof(pendingHumanPhotoDataUrl, 'Accepted via Host / Test Override');
+            const isManual = $('btn-step2-override').dataset.manualVerify === '1';
+            acceptStep2HumanProof(
+              pendingHumanPhotoDataUrl,
+              isManual ? 'Submitted for Manual Verification (AI Quota Reached)' : 'Accepted via Host / Test Override'
+            );
           });
         }
 
