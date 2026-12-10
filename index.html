@@ -54,6 +54,68 @@
       display: none !important;
     }
 
+    /* Visually hidden file input (avoids Android Chrome/WebView display:none camera bugs) */
+    .sr-only-input {
+      position: absolute !important;
+      width: 1px !important;
+      height: 1px !important;
+      padding: 0 !important;
+      margin: -1px !important;
+      overflow: hidden !important;
+      clip: rect(0, 0, 0, 0) !important;
+      white-space: nowrap !important;
+      border: 0 !important;
+      opacity: 0 !important;
+      pointer-events: none !important;
+    }
+
+    /* Live In-Browser Camera QR Scanner (Primary on Android, Optional on iOS/Desktop) */
+    .live-scanner-box {
+      margin-top: 10px;
+      border: 2px solid var(--hp-blue);
+      border-radius: var(--radius-md);
+      background: #0B192C;
+      overflow: hidden;
+      padding: 10px;
+    }
+
+    .live-scanner-viewport {
+      position: relative;
+      width: 100%;
+      border-radius: var(--radius-sm);
+      overflow: hidden;
+      background: #000000;
+      aspect-ratio: 4 / 3;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .live-scanner-video {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .scanner-reticle {
+      position: absolute;
+      width: 62%;
+      height: 62%;
+      border: 3px solid rgba(0, 150, 214, 0.9);
+      border-radius: 12px;
+      box-shadow: 0 0 0 9999px rgba(0, 20, 40, 0.35);
+      pointer-events: none;
+    }
+
+    .live-scanner-status {
+      color: #E2E8F0;
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      text-align: center;
+      margin: 8px 0;
+    }
+
     /* ---------------- Header ---------------- */
     .app-header {
       background: var(--hp-navy);
@@ -1247,16 +1309,43 @@
           <!-- STEP 1: Snap Station QR Photo -->
           <div id="step1-box" class="step-box active">
             <div class="step-header">
-              <strong class="text-sm" style="color: var(--hp-navy);">Step 1: Snap Station QR Code Photo</strong>
+              <strong class="text-sm" style="color: var(--hp-navy);">Step 1: Scan or Snap Station QR Code</strong>
               <span id="step1-status-badge" class="badge badge-blue">REQUIRED</span>
             </div>
-            <p class="text-xs text-muted" style="margin: 0 0 10px;">
-              Found the spot? Take a clear photo of the Station QR card to verify your stop and reveal your sequence letter.
+            <p id="step1-os-hint" class="text-xs text-muted" style="margin: 0 0 10px;">
+              Found the spot? Scan or take a clear photo of the Station QR card to verify your stop and reveal your sequence letter.
             </p>
-            <label for="input-qr-photo" class="file-btn-label">
-              📷 Click Photo of Station QR Code
-            </label>
-            <input id="input-qr-photo" type="file" accept="image/*" capture="environment" class="hidden" />
+
+            <!-- OS-Adaptive QR Capture Controls -->
+            <div style="display: flex; flex-direction: column; gap: 8px;">
+              <button id="btn-open-live-qr" type="button" class="btn btn-primary btn-full hidden">
+                📷 Open Live QR Camera Scanner
+              </button>
+              <label id="label-qr-photo" for="input-qr-photo" class="file-btn-label">
+                📷 Click Photo of Station QR Code
+              </label>
+            </div>
+            <input id="input-qr-photo" type="file" accept="image/*" class="sr-only-input" />
+
+            <!-- In-Browser Live Camera QR Scanner (Android Primary / iOS & Desktop Optional) -->
+            <div id="live-qr-scanner-wrap" class="live-scanner-box hidden">
+              <div class="live-scanner-viewport">
+                <video id="live-qr-video" class="live-scanner-video" playsinline autoplay muted></video>
+                <div class="scanner-reticle"></div>
+              </div>
+              <div id="live-qr-status" class="live-scanner-status">
+                Point camera at the Station QR card — auto-scanning...
+              </div>
+              <div class="flex-row">
+                <button id="btn-snap-live-qr" type="button" class="btn btn-primary btn-sm" style="flex: 2;">
+                  📸 Snap &amp; Read QR
+                </button>
+                <button id="btn-close-live-qr" type="button" class="btn btn-secondary btn-sm" style="flex: 1;">
+                  Close
+                </button>
+              </div>
+            </div>
+
             <img id="qr-photo-preview" class="photo-preview hidden" alt="Station QR Preview" />
             <div id="step1-scanning-status" class="alert-box alert-warning hidden">
               🖨️ Scanning Station QR code...
@@ -1285,7 +1374,7 @@
             <label id="label-human-photo" for="input-human-photo" class="file-btn-label disabled">
               🧍 Upload Team Human-Shape Photo
             </label>
-            <input id="input-human-photo" type="file" accept="image/*" capture="environment" class="hidden" disabled />
+            <input id="input-human-photo" type="file" accept="image/*" class="sr-only-input" disabled />
             <img id="human-photo-preview" class="photo-preview hidden" alt="Human Shape Proof Preview" />
             <div id="step2-scanning-status" class="alert-box alert-warning hidden">
               🤖 HP Smart Printer AI Judge is inspecting your human-shape formation...
@@ -1927,6 +2016,85 @@
       let lastRenderedHostSnapshot = '';
       let lastRenderedPlayerSnapshot = '';
 
+      // OS-aware camera & live QR scanner state
+      let deviceOS = 'desktop';
+      let liveQrStream = null;
+      let liveQrInterval = null;
+      let liveQrBusy = false;
+      let liveQrDetector = null;
+
+      function detectDeviceOS() {
+        try {
+          const ua = navigator.userAgent || navigator.vendor || window.opera || '';
+          if (/android/i.test(ua)) return 'android';
+          if (/iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) {
+            return 'ios';
+          }
+        } catch (e) {}
+        return 'desktop';
+      }
+
+      function configureInputsForOS() {
+        deviceOS = detectDeviceOS();
+        const qrInput = $('input-qr-photo');
+        const humanInput = $('input-human-photo');
+        const liveBtn = $('btn-open-live-qr');
+        const qrLabel = $('label-qr-photo');
+        const osHint = $('step1-os-hint');
+
+        const canUseLiveCamera = !!(navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function');
+
+        if (deviceOS === 'android') {
+          // On Android, remove capture="environment" to prevent external camera app from killing the browser tab,
+          // and make the in-browser live QR scanner the primary action.
+          if (qrInput) qrInput.removeAttribute('capture');
+          if (humanInput) humanInput.removeAttribute('capture');
+          if (liveBtn) {
+            liveBtn.classList.toggle('hidden', !canUseLiveCamera);
+            liveBtn.className = 'btn btn-primary btn-full' + (canUseLiveCamera ? '' : ' hidden');
+            liveBtn.textContent = '📷 Scan Station QR (Android Live Camera)';
+          }
+          if (qrLabel) {
+            qrLabel.className = canUseLiveCamera ? 'btn btn-secondary btn-sm btn-full' : 'file-btn-label';
+            qrLabel.textContent = canUseLiveCamera
+              ? '🖼️ Or Upload / Take QR Photo from Gallery'
+              : '📷 Click / Upload Photo of Station QR Code';
+          }
+          if (osHint) {
+            osHint.textContent = 'Android detected: Use the Live Camera Scanner below to auto-read the Station QR card instantly (no tab reload).';
+          }
+        } else if (deviceOS === 'ios') {
+          // On iOS Safari, native capture="environment" on .sr-only-input works reliably without killing Safari.
+          if (qrInput) qrInput.setAttribute('capture', 'environment');
+          if (humanInput) humanInput.setAttribute('capture', 'environment');
+          if (liveBtn) {
+            liveBtn.classList.toggle('hidden', !canUseLiveCamera);
+            liveBtn.className = 'btn btn-secondary btn-sm btn-full' + (canUseLiveCamera ? '' : ' hidden');
+            liveBtn.textContent = '🎥 Or Open Live QR Scanner';
+          }
+          if (qrLabel) {
+            qrLabel.className = 'file-btn-label';
+            qrLabel.textContent = '📷 Click Photo of Station QR Code';
+          }
+          if (osHint) {
+            osHint.textContent = 'Found the spot? Snap a photo of the Station QR card (or use Live Scanner) to unlock your sequence letter.';
+          }
+        } else {
+          // Desktop: file upload + optional webcam scanner
+          if (qrInput) qrInput.removeAttribute('capture');
+          if (humanInput) humanInput.removeAttribute('capture');
+          if (liveBtn) {
+            liveBtn.classList.toggle('hidden', !canUseLiveCamera);
+            liveBtn.className = 'btn btn-secondary btn-sm btn-full' + (canUseLiveCamera ? '' : ' hidden');
+            liveBtn.textContent = '🎥 Open Webcam QR Scanner';
+          }
+          if (qrLabel) {
+            qrLabel.className = 'file-btn-label';
+            qrLabel.textContent = '📷 Upload Station QR Code Photo';
+          }
+        }
+      }
+
       // -------------------- 4. TEAM & MODE HELPERS --------------------
       function normalizeTeam(t) {
         const members = Array.isArray(t.members) ? t.members.filter(Boolean) : [];
@@ -1982,6 +2150,7 @@
       }
 
       function clearTransientStationUI() {
+        stopLiveQrScanner();
         pendingHumanPhotoDataUrl = null;
         unscrambleSelection = [];
         ['qr-photo-preview', 'human-photo-preview', 'step1-scanning-status', 'step1-error-box', 'step2-scanning-status', 'step2-feedback-box', 'btn-step2-override', 'unscramble-error'].forEach((id) => {
@@ -2292,6 +2461,7 @@
       }
 
       function switchMode(mode) {
+        stopLiveQrScanner();
         currentMode = mode === 'host' ? 'host' : 'player';
         if ($('view-player')) $('view-player').classList.toggle('hidden', currentMode !== 'player');
         if ($('view-host')) $('view-host').classList.toggle('hidden', currentMode !== 'host');
@@ -2605,15 +2775,13 @@
       // -------------------- 7. IMAGE COMPRESSION & 2-STEP PHOTO ENGINE --------------------
       function compressImageFile(file, maxDim, quality) {
         return new Promise((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onerror = () => reject(new Error('Could not read image file.'));
-          reader.onload = () => {
-            const img = new Image();
-            img.onerror = () => reject(new Error('Invalid image file.'));
-            img.onload = () => {
-              let w = img.width;
-              let h = img.height;
-              const limit = maxDim || 760;
+          const limit = maxDim || 760;
+          const q = quality || 0.72;
+
+          const drawToDataUrl = (img, cleanupFn) => {
+            try {
+              let w = img.naturalWidth || img.width;
+              let h = img.naturalHeight || img.height;
               if (w > limit || h > limit) {
                 if (w > h) {
                   h = Math.round((h * limit) / w);
@@ -2624,16 +2792,216 @@
                 }
               }
               const canvas = document.createElement('canvas');
-              canvas.width = w;
-              canvas.height = h;
+              canvas.width = Math.max(1, w);
+              canvas.height = Math.max(1, h);
               const ctx = canvas.getContext('2d');
-              ctx.drawImage(img, 0, 0, w, h);
-              resolve(canvas.toDataURL('image/jpeg', quality || 0.72));
+              ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+              const out = canvas.toDataURL('image/jpeg', q);
+              if (cleanupFn) cleanupFn();
+              resolve(out);
+            } catch (err) {
+              if (cleanupFn) cleanupFn();
+              reject(err);
+            }
+          };
+
+          // Prefer ObjectURL for huge Android camera photos (much lower RAM than FileReader base64)
+          if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+            const objUrl = URL.createObjectURL(file);
+            const img = new Image();
+            img.onload = () => drawToDataUrl(img, () => {
+              try { URL.revokeObjectURL(objUrl); } catch (e) {}
+            });
+            img.onerror = () => {
+              try { URL.revokeObjectURL(objUrl); } catch (e) {}
+              // Fallback to FileReader
+              const reader = new FileReader();
+              reader.onerror = () => reject(new Error('Could not read image file.'));
+              reader.onload = () => {
+                const img2 = new Image();
+                img2.onerror = () => reject(new Error('Invalid image file.'));
+                img2.onload = () => drawToDataUrl(img2);
+                img2.src = reader.result;
+              };
+              reader.readAsDataURL(file);
             };
+            img.src = objUrl;
+            return;
+          }
+
+          const reader = new FileReader();
+          reader.onerror = () => reject(new Error('Could not read image file.'));
+          reader.onload = () => {
+            const img = new Image();
+            img.onerror = () => reject(new Error('Invalid image file.'));
+            img.onload = () => drawToDataUrl(img);
             img.src = reader.result;
           };
           reader.readAsDataURL(file);
         });
+      }
+
+      function stopLiveQrScanner() {
+        if (liveQrInterval) {
+          clearInterval(liveQrInterval);
+          liveQrInterval = null;
+        }
+        liveQrBusy = false;
+        if (liveQrStream) {
+          try {
+            liveQrStream.getTracks().forEach((t) => t.stop());
+          } catch (e) {}
+          liveQrStream = null;
+        }
+        const video = $('live-qr-video');
+        if (video) {
+          try { video.pause(); } catch (e) {}
+          video.srcObject = null;
+        }
+        if ($('live-qr-scanner-wrap')) {
+          $('live-qr-scanner-wrap').classList.add('hidden');
+        }
+      }
+
+      function decodeQrFromCanvas(canvas) {
+        if (typeof window.jsQR !== 'function') return null;
+        try {
+          const ctx = canvas.getContext('2d', { willReadFrequently: true });
+          const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+          const qr = window.jsQR(imageData.data, canvas.width, canvas.height, { inversionAttempts: 'attemptBoth' });
+          if (qr && qr.data) {
+            return extractStationIdFromText(qr.data);
+          }
+        } catch (e) {}
+        return null;
+      }
+
+      async function scanVideoFrameForQr(isManualSnap) {
+        if (liveQrBusy || !liveQrStream) return;
+        const video = $('live-qr-video');
+        if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
+
+        liveQrBusy = true;
+        try {
+          let detectedId = null;
+
+          // Tier 1: Native BarcodeDetector directly on video frame (very fast on Android Chrome)
+          if (liveQrDetector) {
+            try {
+              const codes = await liveQrDetector.detect(video);
+              for (let i = 0; i < codes.length; i++) {
+                const stId = extractStationIdFromText(codes[i].rawValue);
+                if (stId) {
+                  detectedId = stId;
+                  break;
+                }
+              }
+            } catch (e) {
+              liveQrDetector = null;
+            }
+          }
+
+          // Tier 2: jsQR on full frame and center crop
+          if (!detectedId && typeof window.jsQR === 'function') {
+            const vw = video.videoWidth;
+            const vh = video.videoHeight;
+            const canvas = document.createElement('canvas');
+            const ctx = canvas.getContext('2d', { willReadFrequently: true });
+
+            // Pass A: Scaled full frame
+            const targetW = Math.min(720, vw);
+            const targetH = Math.max(1, Math.round((vh * targetW) / vw));
+            canvas.width = targetW;
+            canvas.height = targetH;
+            ctx.drawImage(video, 0, 0, targetW, targetH);
+            detectedId = decodeQrFromCanvas(canvas);
+
+            // Pass B: 65% center crop (matches the blue reticle box)
+            if (!detectedId) {
+              const cropW = Math.round(vw * 0.65);
+              const cropH = Math.round(vh * 0.65);
+              const sx = Math.round((vw - cropW) / 2);
+              const sy = Math.round((vh - cropH) / 2);
+              canvas.width = Math.min(540, cropW);
+              canvas.height = Math.max(1, Math.round((cropH * canvas.width) / cropW));
+              ctx.drawImage(video, sx, sy, cropW, cropH, 0, 0, canvas.width, canvas.height);
+              detectedId = decodeQrFromCanvas(canvas);
+            }
+          }
+
+          if (detectedId) {
+            stopLiveQrScanner();
+            processStep1StationResult(detectedId);
+          } else if (isManualSnap) {
+            const statusEl = $('live-qr-status');
+            if (statusEl) statusEl.textContent = 'No Station QR detected yet — hold steady & center the QR inside the blue box.';
+          }
+        } finally {
+          liveQrBusy = false;
+        }
+      }
+
+      async function startLiveQrScanner() {
+        stopLiveQrScanner();
+        const errBox = $('step1-error-box');
+        if (errBox) errBox.classList.add('hidden');
+
+        if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+          if (errBox) {
+            errBox.textContent = 'Live camera requires HTTPS. Please use the "Upload / Take QR Photo" button below.';
+            errBox.classList.remove('hidden');
+          }
+          return;
+        }
+
+        const wrap = $('live-qr-scanner-wrap');
+        const video = $('live-qr-video');
+        const statusEl = $('live-qr-status');
+        if (wrap) wrap.classList.remove('hidden');
+        if (statusEl) statusEl.textContent = 'Starting rear camera...';
+
+        // Progressive camera constraints for maximum Android compatibility
+        const constraintAttempts = [
+          { video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
+          { video: { facingMode: 'environment' }, audio: false },
+          { video: true, audio: false }
+        ];
+
+        let stream = null;
+        for (let i = 0; i < constraintAttempts.length; i++) {
+          try {
+            stream = await navigator.mediaDevices.getUserMedia(constraintAttempts[i]);
+            if (stream) break;
+          } catch (e) {}
+        }
+
+        if (!stream) {
+          stopLiveQrScanner();
+          if (errBox) {
+            errBox.textContent = 'Camera permission was blocked or unavailable. Allow camera access or tap "Upload / Take QR Photo" below.';
+            errBox.classList.remove('hidden');
+          }
+          return;
+        }
+
+        liveQrStream = stream;
+        if (video) {
+          video.srcObject = stream;
+          try { await video.play(); } catch (e) {}
+        }
+
+        // Safely initialize BarcodeDetector (guarded against missing Android Play Services support)
+        liveQrDetector = null;
+        if (typeof window.BarcodeDetector === 'function') {
+          try {
+            liveQrDetector = new window.BarcodeDetector({ formats: ['qr_code'] });
+          } catch (e) {
+            liveQrDetector = null;
+          }
+        }
+
+        if (statusEl) statusEl.textContent = 'Point camera at the Station QR card — auto-scanning...';
+        liveQrInterval = setInterval(() => scanVideoFrameForQr(false), 260);
       }
 
       function createDemoProofImage(letter, teamName) {
@@ -2676,7 +3044,7 @@
           img.src = dataUrl;
         });
 
-        // Tier 1: Native BarcodeDetector (Chrome / Android)
+        // Tier 1: Native BarcodeDetector (Chrome / Android — guarded)
         if (typeof window.BarcodeDetector === 'function') {
           try {
             const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
@@ -2688,25 +3056,36 @@
           } catch (e) {}
         }
 
-        // Tier 2: Pure-JS jsQR Decoder (Works on iOS Safari / iPhone, iPad, Firefox, Android)
+        // Tier 2: Pure-JS jsQR Decoder (Multi-scale + Center Crop for Android & iOS photos)
         if (typeof window.jsQR === 'function') {
           try {
             const canvas = document.createElement('canvas');
             const ctx = canvas.getContext('2d', { willReadFrequently: true });
-            const widths = [img.width, Math.min(600, img.width)];
+            const iw = img.naturalWidth || img.width;
+            const ih = img.naturalHeight || img.height;
+
+            // Pass 1 & 2: Full frame at native/1000px and 600px
+            const widths = [Math.min(1000, iw), Math.min(600, iw)];
             for (let pass = 0; pass < widths.length; pass++) {
               const w = Math.max(1, Math.round(widths[pass]));
-              const h = Math.max(1, Math.round((img.height * w) / Math.max(1, img.width)));
+              const h = Math.max(1, Math.round((ih * w) / Math.max(1, iw)));
               canvas.width = w;
               canvas.height = h;
               ctx.drawImage(img, 0, 0, w, h);
-              const imageData = ctx.getImageData(0, 0, w, h);
-              const qr = window.jsQR(imageData.data, w, h, { inversionAttempts: 'attemptBoth' });
-              if (qr && qr.data) {
-                const stId = extractStationIdFromText(qr.data);
-                if (stId) return stId;
-              }
+              const stId = decodeQrFromCanvas(canvas);
+              if (stId) return stId;
             }
+
+            // Pass 3: 65% center crop (helps when printed QR card is surrounded by background)
+            const cropW = Math.max(1, Math.round(iw * 0.65));
+            const cropH = Math.max(1, Math.round(ih * 0.65));
+            const sx = Math.round((iw - cropW) / 2);
+            const sy = Math.round((ih - cropH) / 2);
+            canvas.width = Math.min(640, cropW);
+            canvas.height = Math.max(1, Math.round((cropH * canvas.width) / cropW));
+            ctx.drawImage(img, sx, sy, cropW, cropH, 0, 0, canvas.width, canvas.height);
+            const croppedId = decodeQrFromCanvas(canvas);
+            if (croppedId) return croppedId;
           } catch (e) {}
         }
 
@@ -2827,6 +3206,7 @@
 
         team.qrVerifiedForStop = team.currentStopIndex;
         saveTeams(team);
+        stopLiveQrScanner();
         const st = STATIONS[expectedStationId];
         showToast('QR Verified! Sequence letter "' + st.letter + '" unlocked!', 'success');
         renderAll(true);
@@ -3512,6 +3892,9 @@
         if ($('btn-hub-switch-team')) $('btn-hub-switch-team').addEventListener('click', leaveTeam);
 
         if ($('input-qr-photo')) $('input-qr-photo').addEventListener('change', handleQrPhotoUpload);
+        if ($('btn-open-live-qr')) $('btn-open-live-qr').addEventListener('click', startLiveQrScanner);
+        if ($('btn-snap-live-qr')) $('btn-snap-live-qr').addEventListener('click', () => scanVideoFrameForQr(true));
+        if ($('btn-close-live-qr')) $('btn-close-live-qr').addEventListener('click', stopLiveQrScanner);
         if ($('input-human-photo')) $('input-human-photo').addEventListener('change', handleHumanPhotoUpload);
         if ($('btn-step2-override')) {
           $('btn-step2-override').addEventListener('click', () => {
@@ -3778,6 +4161,7 @@
 
       // -------------------- 13. INITIALIZATION & LIVE TIMERS --------------------
       function init() {
+        configureInputsForOS();
         renderCreateRosterInputs();
         bindEvents();
 
