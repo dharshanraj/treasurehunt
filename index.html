@@ -283,6 +283,28 @@
       border-bottom: 1px dashed var(--hp-border);
     }
 
+    /* ---------------- Passcode Banner ---------------- */
+    .passcode-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 14px;
+      border-radius: var(--radius-md);
+      background: #FFFBEB;
+      border: 2px dashed #F59E0B;
+      margin-bottom: 14px;
+    }
+
+    .passcode-digits {
+      font-family: var(--font-mono);
+      font-size: 1.55rem;
+      font-weight: 900;
+      letter-spacing: 0.2em;
+      color: var(--hp-navy);
+      line-height: 1.1;
+    }
+
     /* ---------------- Typography & Badges ---------------- */
     .badge {
       display: inline-flex;
@@ -1153,7 +1175,7 @@
 
         <div id="register-live-banner" class="info-box info-box-blue hidden" style="margin-bottom: 14px;">
           <div class="font-bold text-sm" style="color: var(--hp-navy);">🚀 Treasure Hunt is LIVE!</div>
-          <div class="text-xs text-muted" style="margin-top: 2px;">Join an active team below (or tap your name to rejoin) to jump straight into the hunt.</div>
+          <div class="text-xs text-muted" style="margin-top: 2px;">Join an active team below using your team's 4-digit passcode to jump straight into the hunt.</div>
         </div>
 
         <div class="tabs">
@@ -1164,7 +1186,7 @@
         <!-- Tab 1: Create New Team -->
         <form id="register-form" novalidate>
           <p class="text-sm text-muted" style="margin-top: 0;">
-            Name your squad (min 2, max 5 players) to receive a secret print queue and starter letter
+            Name your squad (min 2, max 5 players) to receive a secret print queue, a private <strong>4-digit Team Passcode</strong>, and starter letter
             <strong class="font-mono" style="color: var(--hp-navy); background: rgba(0,150,214,0.15); padding: 2px 6px; border-radius: 4px;">D</strong>.
           </p>
 
@@ -1187,20 +1209,25 @@
           <div id="register-error" class="error-text hidden"></div>
 
           <button type="submit" class="btn btn-primary btn-full">
-            Create Team &amp; Enter Lobby
+            Create Team &amp; Get Passcode
           </button>
         </form>
 
         <!-- Tab 2: Join Existing Team -->
         <div id="join-team-panel" class="hidden">
           <p class="text-sm text-muted" style="margin-top: 0;">
-            Select a team below to join as a new teammate or reconnect as an existing member.
+            Select your team and enter the <strong>4-digit Team Join PIN</strong> from your Team Captain to join or reconnect.
           </p>
 
           <div id="join-teams-list" class="join-list"></div>
 
+          <div id="join-passcode-wrap" class="form-group">
+            <label for="input-join-passcode" class="form-label">🔐 Team Join PIN / Passcode (4 Digits) *</label>
+            <input id="input-join-passcode" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="4" class="input font-mono" placeholder="Enter 4-digit PIN from Captain" autocomplete="one-time-code" style="letter-spacing: 0.18em; font-weight: 800;" />
+          </div>
+
           <div id="join-rejoin-box" class="info-box info-box-blue hidden" style="margin-bottom: 14px;">
-            <div class="form-label">Already on this roster? Tap your name to rejoin:</div>
+            <div class="form-label">Already on this roster? Enter Join PIN above &amp; tap your name:</div>
             <div id="join-rejoin-chips" class="rejoin-chips"></div>
           </div>
 
@@ -1211,7 +1238,7 @@
             </div>
             <div id="join-error" class="error-text hidden"></div>
             <button id="btn-join-submit" type="submit" class="btn btn-primary btn-full">
-              Join / Rejoin Team
+              Verify PIN &amp; Join Team
             </button>
           </form>
         </div>
@@ -1226,6 +1253,16 @@
             <div class="font-mono text-xs text-muted" style="margin-top: 2px;">BRIEFING ROOM — WAITING FOR HOST</div>
           </div>
           <div class="letter-slot filled starter" style="width: 44px; height: 44px; flex-shrink: 0;" title="Starter Letter">D</div>
+        </div>
+
+        <!-- Team Passcode Card -->
+        <div class="passcode-banner">
+          <div>
+            <div class="form-label" style="color: #92400E;">🔐 YOUR TEAM PASSCODE</div>
+            <div id="lobby-team-passcode" class="passcode-digits">----</div>
+            <div class="text-xs text-muted" style="margin-top: 2px;">Share this 4-digit code only with your teammates so they can join.</div>
+          </div>
+          <button id="btn-copy-team-passcode" type="button" class="btn btn-secondary btn-sm">Copy</button>
         </div>
 
         <div class="info-box info-box-blue flex-row" style="margin-bottom: 14px;">
@@ -1271,7 +1308,10 @@
         <div class="card card-accent-navy">
           <div class="card-header">
             <div>
-              <span class="badge badge-navy">SECRET ROUTE ASSIGNED</span>
+              <div class="flex-row" style="gap: 6px;">
+                <span class="badge badge-navy">SECRET ROUTE ASSIGNED</span>
+                <span id="hub-passcode-badge" class="badge badge-warning">PIN: ----</span>
+              </div>
               <h2 id="hub-team-name" style="margin-top: 6px;">Team Name</h2>
               <div id="hub-members-line" class="text-xs text-muted" style="margin-top: 2px;"></div>
             </div>
@@ -1620,7 +1660,7 @@
             <thead>
               <tr>
                 <th>#</th>
-                <th>Team &amp; Roster</th>
+                <th>Team, Roster &amp; Passcode</th>
                 <th>Secret Route</th>
                 <th>Progress</th>
                 <th>Elapsed</th>
@@ -1887,6 +1927,19 @@
           .replace(/'/g, '&#39;');
       }
 
+      function generateTeamPasscode() {
+        return String(Math.floor(1000 + Math.random() * 9000));
+      }
+
+      function deterministicPasscodeFromId(idStr) {
+        let hash = 0;
+        const s = String(idStr || 'hp');
+        for (let i = 0; i < s.length; i++) {
+          hash = ((hash * 31) + s.charCodeAt(i)) % 9000;
+        }
+        return String(1000 + Math.abs(hash));
+      }
+
       function formatDuration(ms) {
         const totalSec = Math.max(0, Math.floor((ms || 0) / 1000));
         const mins = Math.floor(totalSec / 60);
@@ -2143,9 +2196,13 @@
           ? t.routeOrder.slice()
           : routeObj.order.slice();
         const letters = Array.isArray(t.letters) && t.letters.length > 0 ? t.letters.slice() : ['D'];
+        const teamId = String(t.id || ('team_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6)));
+        const existingCode = String(t.passcode || '').trim();
+        const passcode = /^\d{4}$/.test(existingCode) ? existingCode : deterministicPasscodeFromId(teamId);
         return {
-          id: String(t.id || ('team_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6))),
+          id: teamId,
           name: String(t.name || 'Unnamed Team'),
+          passcode: passcode,
           members: members,
           routeId: routeObj.id,
           routeOrder: routeOrder,
@@ -2519,7 +2576,7 @@
         renderAll(true);
       }
 
-      // -------------------- 6. PLAYER REGISTRATION & ROSTER --------------------
+      // -------------------- 6. PLAYER REGISTRATION, PASSCODE & ROSTER --------------------
       function syncCreateDraftFromDom() {
         const container = $('create-roster-inputs');
         if (!container) return;
@@ -2628,9 +2685,11 @@
 
         const assignedRoute = pickNextAutoRoute();
         const now = Date.now();
+        const teamPasscode = generateTeamPasscode();
         const newTeam = normalizeTeam({
           id: 'team_' + now + '_' + Math.random().toString(36).slice(2, 6),
           name: teamName,
+          passcode: teamPasscode,
           members: cleanedMembers,
           routeId: assignedRoute.id,
           routeOrder: assignedRoute.order.slice(),
@@ -2653,9 +2712,33 @@
         renderCreateRosterInputs();
         clearTransientStationUI();
 
-        showToast('Team "' + newTeam.name + '" registered!', 'success');
+        showToast('Team "' + newTeam.name + '" created! Team Passcode: ' + newTeam.passcode, 'success');
         renderAll(true);
         try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (err) {}
+      }
+
+      function verifyEnteredJoinPasscode(team) {
+        const errEl = $('join-error');
+        const passInput = $('input-join-passcode');
+        const entered = (passInput ? passInput.value : '').trim();
+
+        const fail = (msg) => {
+          if (errEl) {
+            errEl.textContent = msg;
+            errEl.classList.remove('hidden');
+          }
+          if (passInput) passInput.focus();
+          return false;
+        };
+
+        if (!entered) {
+          return fail('🔐 Please enter the 4-digit Team Passcode from your Team Captain first.');
+        }
+        if (entered !== String(team.passcode || '').trim()) {
+          return fail('❌ Incorrect Team Passcode. Ask your Team Captain (or Host) for the 4-digit code.');
+        }
+        if (errEl) errEl.classList.add('hidden');
+        return true;
       }
 
       function renderJoinTeamsList() {
@@ -2698,7 +2781,7 @@
           btn.className = 'join-team-card' + (isSelected ? ' selected' : '');
           btn.innerHTML =
             '<div class="flex-between" style="margin-bottom: 4px;">' +
-              '<span class="font-bold" style="color: var(--hp-navy);">' + escapeHtml(team.name) + '</span>' +
+              '<span class="font-bold" style="color: var(--hp-navy);">🔐 ' + escapeHtml(team.name) + '</span>' +
               '<div class="flex-row" style="gap: 6px;">' +
                 statusBadge +
                 '<span class="badge ' + (isFull ? 'badge-warning' : 'badge-blue') + '">' +
@@ -2709,7 +2792,11 @@
             '<div class="text-xs text-muted">' + escapeHtml(team.members.join(', ')) + '</div>';
 
           btn.addEventListener('click', () => {
+            const changedTeam = selectedJoinTeamId !== team.id;
             selectedJoinTeamId = team.id;
+            if (changedTeam && $('input-join-passcode')) {
+              $('input-join-passcode').value = '';
+            }
             if ($('join-error')) $('join-error').classList.add('hidden');
             renderJoinTeamsList();
           });
@@ -2718,27 +2805,34 @@
         });
 
         const selectedTeam = teams.find((t) => t.id === selectedJoinTeamId);
-        if (selectedTeam && rejoinBox && rejoinChips) {
-          rejoinBox.classList.remove('hidden');
-          rejoinChips.innerHTML = '';
-          selectedTeam.members.forEach((memberName) => {
-            const chip = document.createElement('button');
-            chip.type = 'button';
-            chip.className = 'rejoin-chip';
-            chip.textContent = '↪ ' + memberName;
-            chip.addEventListener('click', () => rejoinExistingTeam(selectedTeam, memberName));
-            rejoinChips.appendChild(chip);
-          });
-        } else if (rejoinBox) {
-          rejoinBox.classList.add('hidden');
+        if (selectedTeam) {
+          if (rejoinBox && rejoinChips) {
+            rejoinBox.classList.remove('hidden');
+            rejoinChips.innerHTML = '';
+            selectedTeam.members.forEach((memberName) => {
+              const chip = document.createElement('button');
+              chip.type = 'button';
+              chip.className = 'rejoin-chip';
+              chip.textContent = '↪ ' + memberName;
+              chip.addEventListener('click', () => {
+                if (!verifyEnteredJoinPasscode(selectedTeam)) return;
+                rejoinExistingTeam(selectedTeam, memberName);
+              });
+              rejoinChips.appendChild(chip);
+            });
+          }
+        } else {
+          if (rejoinBox) rejoinBox.classList.add('hidden');
         }
       }
 
       function rejoinExistingTeam(team, memberName) {
         activeTeamId = team.id;
         safeSet(STORAGE_KEY_ACTIVE, activeTeamId);
+        if ($('input-join-passcode')) $('input-join-passcode').value = '';
+        if ($('input-join-player-name')) $('input-join-player-name').value = '';
         clearTransientStationUI();
-        showToast('Reconnected to "' + team.name + '" as ' + memberName + '!', 'success');
+        showToast('Passcode verified! Reconnected to "' + team.name + '" as ' + memberName + '.', 'success');
         renderAll(true);
         try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (err) {}
       }
@@ -2760,15 +2854,19 @@
           return;
         }
 
+        // Verify 4-digit team passcode before allowing join or rejoin
+        if (!verifyEnteredJoinPasscode(team)) {
+          return;
+        }
+
         const playerName = ($('input-join-player-name') ? $('input-join-player-name').value : '').trim();
         if (!playerName) {
-          showErr('Please enter your name.');
+          showErr('Please enter your name (or tap your name chip above if already on the roster).');
           return;
         }
 
         const existingMember = team.members.find((m) => m.toLowerCase() === playerName.toLowerCase());
         if (existingMember) {
-          if ($('input-join-player-name')) $('input-join-player-name').value = '';
           rejoinExistingTeam(team, existingMember);
           return;
         }
@@ -2782,10 +2880,11 @@
         saveTeams(team);
         activeTeamId = team.id;
         safeSet(STORAGE_KEY_ACTIVE, activeTeamId);
+        if ($('input-join-passcode')) $('input-join-passcode').value = '';
         if ($('input-join-player-name')) $('input-join-player-name').value = '';
         clearTransientStationUI();
 
-        showToast('Joined "' + team.name + '"!', 'success');
+        showToast('Passcode verified! Joined "' + team.name + '".', 'success');
         renderAll(true);
         try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (err) {}
       }
@@ -3552,6 +3651,7 @@
           if (hubEl) hubEl.classList.add('hidden');
 
           if ($('lobby-team-name')) $('lobby-team-name').textContent = team.name;
+          if ($('lobby-team-passcode')) $('lobby-team-passcode').textContent = team.passcode || '----';
           if ($('lobby-roster-badge')) $('lobby-roster-badge').textContent = team.members.length + ' / ' + MAX_PLAYERS + ' Players';
 
           const listEl = $('lobby-roster-list');
@@ -3579,6 +3679,7 @@
         if (hubEl) hubEl.classList.remove('hidden');
 
         if ($('hub-team-name')) $('hub-team-name').textContent = team.name;
+        if ($('hub-passcode-badge')) $('hub-passcode-badge').textContent = 'PIN: ' + (team.passcode || '----');
         if ($('hub-members-line')) $('hub-members-line').textContent = 'Squad (' + team.members.length + '): ' + team.members.join(', ');
 
         // Stop Tracker
@@ -3903,8 +4004,13 @@
               const tr = document.createElement('tr');
               tr.innerHTML =
                 '<td class="font-mono font-bold">' + (idx + 1) + '</td>' +
-                '<td><div class="font-bold" style="color:var(--hp-navy);">' + escapeHtml(team.name) + '</div>' +
-                '<div class="text-xs text-muted">' + escapeHtml(team.members.join(', ')) + '</div></td>' +
+                '<td>' +
+                  '<div class="flex-row" style="gap:6px;">' +
+                    '<span class="font-bold" style="color:var(--hp-navy);">' + escapeHtml(team.name) + '</span>' +
+                    '<span class="badge badge-warning" style="padding:2px 7px;">PIN: ' + escapeHtml(team.passcode || '----') + '</span>' +
+                  '</div>' +
+                  '<div class="text-xs text-muted" style="margin-top:2px;">' + escapeHtml(team.members.join(', ')) + '</div>' +
+                '</td>' +
                 '<td class="font-mono text-xs">' + escapeHtml(routeObj.id + ' (' + routeObj.order.join('→') + ')') + '</td>' +
                 '<td class="font-mono text-xs">' + team.currentStopIndex + ' / 5 (' + escapeHtml(team.letters.join('')) + ')</td>' +
                 '<td class="font-mono">' + (started || team.finishedAt ? formatDuration(elapsedMs) : '00:00') + '</td>' +
@@ -4009,9 +4115,9 @@
         };
 
         // 1. UI & Critical DOM Elements
-        const requiredIds = ['player-register', 'player-lobby', 'player-hub', 'input-qr-photo', 'input-human-photo', 'live-qr-video', 'host-leaderboard-body'];
+        const requiredIds = ['player-register', 'player-lobby', 'player-hub', 'input-join-passcode', 'input-qr-photo', 'input-human-photo', 'live-qr-video', 'host-leaderboard-body'];
         const missingIds = requiredIds.filter((id) => !$(id));
-        add(missingIds.length === 0, 'UI DOM Integrity', missingIds.length === 0 ? 'All critical Player & Host elements mounted' : 'Missing: ' + missingIds.join(', '));
+        add(missingIds.length === 0, 'UI DOM Integrity', missingIds.length === 0 ? 'All critical Player, Passcode & Host elements mounted' : 'Missing: ' + missingIds.join(', '));
 
         // 2. OS & Secure Context
         const secure = window.isSecureContext || window.location.hostname === 'localhost';
@@ -4104,6 +4210,7 @@
             const newTeam = normalizeTeam({
               id: 'team_demo_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
               name: s.name,
+              passcode: generateTeamPasscode(),
               members: s.members,
               routeId: route.id,
               routeOrder: route.order.slice(),
@@ -4113,7 +4220,7 @@
             saveTeams(newTeam);
           }
         });
-        showToast('Demo teams added!', 'success');
+        showToast('Demo teams added (see their 4-digit PINs in Leaderboard)!', 'success');
         renderAll(true);
       }
 
@@ -4153,6 +4260,15 @@
         if ($('register-form')) $('register-form').addEventListener('submit', handleRegisterTeam);
         if ($('join-team-form')) $('join-team-form').addEventListener('submit', handleJoinTeam);
         if ($('lobby-add-member-form')) $('lobby-add-member-form').addEventListener('submit', handleLobbyAddMember);
+
+        if ($('btn-copy-team-passcode')) {
+          $('btn-copy-team-passcode').addEventListener('click', () => {
+            const team = getActiveTeam();
+            if (team && team.passcode) {
+              copyToClipboard(team.passcode, 'Team Passcode');
+            }
+          });
+        }
 
         const leaveTeam = () => {
           activeTeamId = null;
