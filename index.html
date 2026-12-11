@@ -6,6 +6,8 @@
   <title>AI Client Software Engineering Lab Treasure Hunt at WV</title>
   <!-- Pure-JS QR decoder fallback for iOS Safari / iPhone & Firefox -->
   <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+  <!-- Pure-JS HEIC/HEIF to JPEG converter for iPhone photos across all browsers -->
+  <script src="https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js"></script>
   <style>
     /* ============================================================
        HP CORPORATE-TECH DESIGN SYSTEM (ZERO EXTERNAL CSS)
@@ -1396,7 +1398,7 @@
             <label id="label-human-photo" for="input-human-photo" class="file-btn-label disabled">
               🧍 Upload Team Human-Shape Photo
             </label>
-            <input id="input-human-photo" type="file" accept="image/*" class="sr-only-input" disabled />
+            <input id="input-human-photo" type="file" accept="image/*,.heic,.heif,image/heic,image/heif" class="sr-only-input" disabled />
             <img id="human-photo-preview" class="photo-preview hidden" alt="Human Shape Proof Preview" />
             <div id="step2-scanning-status" class="alert-box alert-warning hidden">
               🤖 HP Smart Printer AI Judge is inspecting your human-shape formation...
@@ -1558,7 +1560,7 @@
           <div class="flex-between">
             <div>
               <div class="form-label">4. Pre-Flight Compatibility &amp; API Diagnostics</div>
-              <div class="text-xs text-muted">Verify UI layout, Android/iOS camera &amp; QR decoders, Firebase RTDB, and Gemini API key live.</div>
+              <div class="text-xs text-muted">Verify UI layout, Android/iOS camera &amp; QR decoders, HEIC support, Firebase RTDB, and Gemini API key live.</div>
             </div>
             <button id="btn-run-diagnostics" type="button" class="btn btn-secondary btn-sm">🧪 Run Tests</button>
           </div>
@@ -2087,8 +2089,6 @@
         const canUseLiveCamera = !!(navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function');
 
         if (deviceOS === 'android') {
-          // On Android, remove capture="environment" to prevent external camera app from killing the browser tab,
-          // and make the in-browser live QR scanner the primary action.
           if (qrInput) qrInput.removeAttribute('capture');
           if (humanInput) humanInput.removeAttribute('capture');
           if (liveBtn) {
@@ -2106,7 +2106,6 @@
             osHint.textContent = 'Android detected: Use the Live Camera Scanner below to auto-read the Station QR card instantly (no tab reload).';
           }
         } else if (deviceOS === 'ios') {
-          // On iOS Safari, native capture="environment" on .sr-only-input works reliably without killing Safari.
           if (qrInput) qrInput.setAttribute('capture', 'environment');
           if (humanInput) humanInput.setAttribute('capture', 'environment');
           if (liveBtn) {
@@ -2122,7 +2121,6 @@
             osHint.textContent = 'Found the spot? Snap a photo of the Station QR card (or use Live Scanner) to unlock your sequence letter.';
           }
         } else {
-          // Desktop: file upload + optional webcam scanner
           if (qrInput) qrInput.removeAttribute('capture');
           if (humanInput) humanInput.removeAttribute('capture');
           if (liveBtn) {
@@ -2417,7 +2415,6 @@
         if (!cloudSyncUrl || cloudSyncInFlight || cloudWriteInFlight > 0) return;
         cloudSyncInFlight = true;
         try {
-          // Only fetch lightweight nodes (never /photos.json) to prevent bandwidth storms
           const fetches = [
             fetch(cloudSyncUrl + '/hp_wv_hunt/teams.json', { cache: 'no-store' }),
             fetch(cloudSyncUrl + '/hp_wv_hunt/gameState.json', { cache: 'no-store' })
@@ -2769,7 +2766,6 @@
           return;
         }
 
-        // If already on the roster, reconnect smoothly (even if 5/5 full)
         const existingMember = team.members.find((m) => m.toLowerCase() === playerName.toLowerCase());
         if (existingMember) {
           if ($('input-join-player-name')) $('input-join-player-name').value = '';
@@ -2820,12 +2816,33 @@
         renderAll(true);
       }
 
-      // -------------------- 7. IMAGE COMPRESSION & 2-STEP PHOTO ENGINE --------------------
-      function compressImageFile(file, maxDim, quality) {
-        return new Promise((resolve, reject) => {
-          const limit = maxDim || 760;
-          const q = quality || 0.72;
+      // -------------------- 7. IMAGE COMPRESSION, HEIC & 2-STEP PHOTO ENGINE --------------------
+      function isHeicFile(file) {
+        if (!file) return false;
+        const type = String(file.type || '').toLowerCase();
+        const name = String(file.name || '').toLowerCase();
+        return type.indexOf('heic') !== -1 || type.indexOf('heif') !== -1 || /\.(heic|heif)$/i.test(name);
+      }
 
+      async function convertHeicIfNeeded(file) {
+        if (!isHeicFile(file)) return file;
+        if (typeof window.heic2any === 'function') {
+          try {
+            const converted = await window.heic2any({
+              blob: file,
+              toType: 'image/jpeg',
+              quality: 0.85
+            });
+            return Array.isArray(converted) ? converted[0] : converted;
+          } catch (e) {
+            return file;
+          }
+        }
+        return file;
+      }
+
+      function decodeBlobToCompressedDataUrl(blob, limit, q) {
+        return new Promise((resolve, reject) => {
           const drawToDataUrl = (img, cleanupFn) => {
             try {
               let w = img.naturalWidth || img.width;
@@ -2853,16 +2870,14 @@
             }
           };
 
-          // Prefer ObjectURL for huge Android camera photos (much lower RAM than FileReader base64)
           if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
-            const objUrl = URL.createObjectURL(file);
+            const objUrl = URL.createObjectURL(blob);
             const img = new Image();
             img.onload = () => drawToDataUrl(img, () => {
               try { URL.revokeObjectURL(objUrl); } catch (e) {}
             });
             img.onerror = () => {
               try { URL.revokeObjectURL(objUrl); } catch (e) {}
-              // Fallback to FileReader
               const reader = new FileReader();
               reader.onerror = () => reject(new Error('Could not read image file.'));
               reader.onload = () => {
@@ -2871,7 +2886,7 @@
                 img2.onload = () => drawToDataUrl(img2);
                 img2.src = reader.result;
               };
-              reader.readAsDataURL(file);
+              reader.readAsDataURL(blob);
             };
             img.src = objUrl;
             return;
@@ -2885,90 +2900,257 @@
             img.onload = () => drawToDataUrl(img);
             img.src = reader.result;
           };
-          reader.readAsDataURL(file);
+          reader.readAsDataURL(blob);
         });
       }
 
+      async function compressImageFile(file, maxDim, quality) {
+        const limit = maxDim || 760;
+        const q = quality || 0.72;
+        const preparedBlob = await convertHeicIfNeeded(file);
+        try {
+          return await decodeBlobToCompressedDataUrl(preparedBlob, limit, q);
+        } catch (err) {
+          if (!isHeicFile(file) && typeof window.heic2any === 'function') {
+            const converted = await window.heic2any({ blob: file, toType: 'image/jpeg', quality: 0.85 });
+            const jpegBlob = Array.isArray(converted) ? converted[0] : converted;
+            return await decodeBlobToCompressedDataUrl(jpegBlob, limit, q);
+          }
+          throw err;
+        }
+      }
+
+      function parseStationFromText(raw) {
+        if (!raw) return null;
+        const str = String(raw).trim();
+        const upper = str.toUpperCase();
+        // Direct match for opaque card codes (e.g., PRN-49)
+        const byCard = Object.keys(STATIONS).find((id) => STATIONS[id].cardCode === upper);
+        if (byCard) return byCard;
+        // Direct single letter A-E
+        if (/^[A-E]$/.test(upper)) return upper;
+        // URL query ?s=A or &s=A
+        const qMatch = str.match(/[?&]s=([A-Ea-e])(?:&|#|$)/);
+        if (qMatch) return qMatch[1].toUpperCase();
+        // STATION_A / STATION-A / STATION A
+        const stMatch = upper.match(/STATION[\s_-]*([A-E])\b/);
+        if (stMatch) return stMatch[1];
+        return null;
+      }
+
+      function runJsQrOnCanvas(canvas, binarize) {
+        if (typeof window.jsQR !== 'function') return null;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx) return null;
+        const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        if (binarize) {
+          const d = imgData.data;
+          let sum = 0;
+          const totalPixels = d.length / 4;
+          for (let i = 0; i < d.length; i += 4) {
+            sum += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+          }
+          const avg = sum / Math.max(1, totalPixels);
+          for (let i = 0; i < d.length; i += 4) {
+            const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+            const v = lum > avg * 0.92 ? 255 : 0;
+            d[i] = d[i + 1] = d[i + 2] = v;
+          }
+        }
+        const decoded = window.jsQR(imgData.data, canvas.width, canvas.height, { inversionAttempts: 'attemptBoth' });
+        return decoded && decoded.data ? parseStationFromText(decoded.data) : null;
+      }
+
+      function decodeSourceWithJsQr(source, naturalW, naturalH) {
+        if (typeof window.jsQR !== 'function' || !naturalW || !naturalH) return null;
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx) return null;
+
+        const passes = [
+          { maxDim: 1400, crop: 1.0, bin: false },
+          { maxDim: 800, crop: 1.0, bin: false },
+          { maxDim: 1000, crop: 0.65, bin: false },
+          { maxDim: 900, crop: 0.45, bin: false },
+          { maxDim: 900, crop: 0.65, bin: true }
+        ];
+
+        for (let i = 0; i < passes.length; i++) {
+          const p = passes[i];
+          const sw = Math.max(1, Math.round(naturalW * p.crop));
+          const sh = Math.max(1, Math.round(naturalH * p.crop));
+          const sx = Math.round((naturalW - sw) / 2);
+          const sy = Math.round((naturalH - sh) / 2);
+
+          let dw = sw;
+          let dh = sh;
+          if (dw > p.maxDim || dh > p.maxDim) {
+            if (dw > dh) {
+              dh = Math.round((dh * p.maxDim) / dw);
+              dw = p.maxDim;
+            } else {
+              dw = Math.round((dw * p.maxDim) / dh);
+              dh = p.maxDim;
+            }
+          }
+
+          canvas.width = Math.max(1, dw);
+          canvas.height = Math.max(1, dh);
+          ctx.drawImage(source, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+          const found = runJsQrOnCanvas(canvas, p.bin);
+          if (found) return found;
+        }
+        return null;
+      }
+
+      async function callGeminiApi(apiKey, parts, expectJson) {
+        let lastErr = null;
+        for (let i = 0; i < GEMINI_MODELS.length; i++) {
+          const modelPath = GEMINI_MODELS[i];
+          const endpoint = 'https://generativelanguage.googleapis.com/v1beta/' + modelPath + ':generateContent?key=' + encodeURIComponent(apiKey);
+          const body = { contents: [{ parts: parts }] };
+          if (expectJson) {
+            body.generationConfig = { responseMimeType: 'application/json' };
+          }
+          const res = await fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+          });
+          if (res.ok) {
+            const json = await res.json();
+            const text = (json && json.candidates && json.candidates[0] && json.candidates[0].content && json.candidates[0].content.parts && json.candidates[0].content.parts[0] && json.candidates[0].content.parts[0].text) || '';
+            return { ok: true, model: modelPath, text: text };
+          }
+          let errMsg = 'HTTP ' + res.status;
+          try {
+            const errJson = await res.json();
+            if (errJson && errJson.error && errJson.error.message) {
+              errMsg = 'HTTP ' + res.status + ': ' + errJson.error.message;
+            }
+          } catch (e) {}
+          lastErr = { ok: false, status: res.status, message: errMsg, model: modelPath };
+          // Only fall back to the next model on 404 (model unavailable)
+          if (res.status !== 404) {
+            return lastErr;
+          }
+        }
+        return lastErr || { ok: false, status: 0, message: 'No Gemini model responded.' };
+      }
+
+      function isQuotaError(result) {
+        if (!result) return false;
+        if (result.status === 429) return true;
+        const msg = String(result.message || '').toLowerCase();
+        return msg.indexOf('quota') !== -1 || msg.indexOf('resource_exhausted') !== -1 || msg.indexOf('rate limit') !== -1 || msg.indexOf('429') !== -1;
+      }
+
+      async function detectStationFromQrSource(file, previewDataUrl) {
+        // Tier 1: Native BarcodeDetector on full-resolution ImageBitmap (Android Chrome / modern browsers)
+        if (typeof window.BarcodeDetector === 'function') {
+          try {
+            const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+            let bitmap = null;
+            if (typeof window.createImageBitmap === 'function' && file) {
+              bitmap = await window.createImageBitmap(file);
+            }
+            if (bitmap) {
+              const codes = await detector.detect(bitmap);
+              for (let i = 0; i < codes.length; i++) {
+                const st = parseStationFromText(codes[i].rawValue);
+                if (st) {
+                  if (bitmap.close) bitmap.close();
+                  return st;
+                }
+              }
+              // Tier 2a: jsQR directly on full-res bitmap
+              const jsQrHit = decodeSourceWithJsQr(bitmap, bitmap.width, bitmap.height);
+              if (bitmap.close) bitmap.close();
+              if (jsQrHit) return jsQrHit;
+            }
+          } catch (e) {}
+        }
+
+        // Tier 2b: Multi-scale + center-crop + high-contrast jsQR on full image object
+        try {
+          const img = await new Promise((resolve, reject) => {
+            const el = new Image();
+            el.onload = () => resolve(el);
+            el.onerror = () => reject(new Error('Image load failed'));
+            if (file && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+              el.src = URL.createObjectURL(file);
+            } else {
+              el.src = previewDataUrl;
+            }
+          });
+          const hit = decodeSourceWithJsQr(img, img.naturalWidth || img.width, img.naturalHeight || img.height);
+          if (hit) return hit;
+        } catch (e) {}
+
+        // Tier 3: Optional Gemini Vision fallback if API key is configured
+        const apiKey = getActiveGeminiKey();
+        if (apiKey && previewDataUrl) {
+          try {
+            const base64 = previewDataUrl.split(',')[1];
+            const res = await callGeminiApi(apiKey, [
+              { text: 'Inspect this photo of a Treasure Hunt Station QR card. Find either the station letter (A, B, C, D, or E) from the URL ?s=X or the 6-character Card Code (PRN-49, INK-82, TON-31, JET-64, SPL-17). Reply with ONLY a single character A, B, C, D, E, or NONE.' },
+              { inlineData: { mimeType: 'image/jpeg', data: base64 } }
+            ], false);
+            if (res.ok) {
+              const st = parseStationFromText(res.text);
+              if (st) return st;
+            }
+          } catch (e) {}
+        }
+
+        return null;
+      }
+
+      // -------------------- 8. LIVE IN-BROWSER CAMERA QR SCANNER --------------------
       function stopLiveQrScanner() {
         if (liveQrInterval) {
           clearInterval(liveQrInterval);
           liveQrInterval = null;
         }
-        liveQrBusy = false;
-        liveQrTorchOn = false;
         if (liveQrStream) {
           try {
-            liveQrStream.getTracks().forEach((t) => t.stop());
+            liveQrStream.getTracks().forEach((tr) => tr.stop());
           } catch (e) {}
           liveQrStream = null;
         }
+        liveQrBusy = false;
+        liveQrTorchOn = false;
+        const wrap = $('live-qr-scanner-wrap');
+        if (wrap) wrap.classList.add('hidden');
+        const torchBtn = $('btn-torch-live-qr');
+        if (torchBtn) {
+          torchBtn.classList.add('hidden');
+          torchBtn.textContent = '🔦 Flash';
+        }
         const video = $('live-qr-video');
-        if (video) {
-          try { video.pause(); } catch (e) {}
-          video.srcObject = null;
-        }
-        if ($('btn-torch-live-qr')) {
-          $('btn-torch-live-qr').classList.add('hidden');
-          $('btn-torch-live-qr').textContent = '🔦 Flash';
-        }
-        if ($('live-qr-scanner-wrap')) {
-          $('live-qr-scanner-wrap').classList.add('hidden');
-        }
+        if (video) video.srcObject = null;
       }
 
-      function decodeQrFromCanvas(canvas, tryHighContrast) {
-        if (typeof window.jsQR !== 'function') return null;
-        try {
-          const ctx = canvas.getContext('2d', { willReadFrequently: true });
-          const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-          const qr = window.jsQR(imageData.data, canvas.width, canvas.height, { inversionAttempts: 'attemptBoth' });
-          if (qr && qr.data) {
-            return extractStationIdFromText(qr.data);
-          }
-          if (tryHighContrast) {
-            // Boost contrast & binarize to help read dimly lit or glare-heavy Android photos
-            const d = imageData.data;
-            let sum = 0;
-            const totalPixels = d.length / 4;
-            for (let i = 0; i < d.length; i += 4) {
-              sum += (d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114);
-            }
-            const threshold = (sum / Math.max(1, totalPixels)) * 0.92;
-            const copy = new Uint8ClampedArray(d.length);
-            for (let i = 0; i < d.length; i += 4) {
-              const lum = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114;
-              const v = lum > threshold ? 255 : 0;
-              copy[i] = v;
-              copy[i + 1] = v;
-              copy[i + 2] = v;
-              copy[i + 3] = 255;
-            }
-            const qr2 = window.jsQR(copy, canvas.width, canvas.height, { inversionAttempts: 'attemptBoth' });
-            if (qr2 && qr2.data) {
-              return extractStationIdFromText(qr2.data);
-            }
-          }
-        } catch (e) {}
-        return null;
-      }
-
-      async function scanVideoFrameForQr(isManualSnap) {
-        if (liveQrBusy || !liveQrStream) return;
+      async function scanLiveVideoFrame(isManualSnap) {
+        if (liveQrBusy) return;
         const video = $('live-qr-video');
-        if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
-
+        const statusEl = $('live-qr-status');
+        if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
+          if (isManualSnap && statusEl) statusEl.textContent = 'Camera still warming up — hold steady...';
+          return;
+        }
         liveQrBusy = true;
         try {
-          let detectedId = null;
+          let foundStation = null;
 
-          // Tier 1: Native BarcodeDetector directly on video frame (very fast on Android Chrome)
+          // Native BarcodeDetector directly on video frame (fastest on Android Chrome)
           if (liveQrDetector) {
             try {
               const codes = await liveQrDetector.detect(video);
               for (let i = 0; i < codes.length; i++) {
-                const stId = extractStationIdFromText(codes[i].rawValue);
-                if (stId) {
-                  detectedId = stId;
+                const st = parseStationFromText(codes[i].rawValue);
+                if (st) {
+                  foundStation = st;
                   break;
                 }
               }
@@ -2977,81 +3159,38 @@
             }
           }
 
-          // Tier 2: jsQR on full frame, 65% center crop, and 45% tight crop
-          if (!detectedId && typeof window.jsQR === 'function') {
-            const vw = video.videoWidth;
-            const vh = video.videoHeight;
-            const canvas = document.createElement('canvas');
-            const ctx = canvas.getContext('2d', { willReadFrequently: true });
-
-            // Pass A: Full frame (up to 1080px wide for dense QRs)
-            const targetW = Math.min(1080, vw);
-            const targetH = Math.max(1, Math.round((vh * targetW) / vw));
-            canvas.width = targetW;
-            canvas.height = targetH;
-            ctx.drawImage(video, 0, 0, targetW, targetH);
-            detectedId = decodeQrFromCanvas(canvas, isManualSnap);
-
-            // Pass B: 65% center crop (matches the blue reticle box)
-            if (!detectedId) {
-              const cropW = Math.round(vw * 0.65);
-              const cropH = Math.round(vh * 0.65);
-              const sx = Math.round((vw - cropW) / 2);
-              const sy = Math.round((vh - cropH) / 2);
-              canvas.width = Math.min(720, cropW);
-              canvas.height = Math.max(1, Math.round((cropH * canvas.width) / cropW));
-              ctx.drawImage(video, sx, sy, cropW, cropH, 0, 0, canvas.width, canvas.height);
-              detectedId = decodeQrFromCanvas(canvas, true);
-            }
-
-            // Pass C: 42% tight center crop (when holding phone farther back)
-            if (!detectedId && isManualSnap) {
-              const cropW = Math.round(vw * 0.42);
-              const cropH = Math.round(vh * 0.42);
-              const sx = Math.round((vw - cropW) / 2);
-              const sy = Math.round((vh - cropH) / 2);
-              canvas.width = Math.min(640, cropW);
-              canvas.height = Math.max(1, Math.round((cropH * canvas.width) / cropW));
-              ctx.drawImage(video, sx, sy, cropW, cropH, 0, 0, canvas.width, canvas.height);
-              detectedId = decodeQrFromCanvas(canvas, true);
-            }
+          // Fallback: jsQR on full + center-cropped video canvas
+          if (!foundStation && typeof window.jsQR === 'function') {
+            foundStation = decodeSourceWithJsQr(video, video.videoWidth, video.videoHeight);
           }
 
-          if (detectedId) {
+          if (foundStation) {
             stopLiveQrScanner();
-            processStep1StationResult(detectedId);
-          } else if (isManualSnap) {
-            const statusEl = $('live-qr-status');
-            if (statusEl) statusEl.textContent = 'No Station QR detected yet — move closer, fill the blue box, or tap Flash.';
+            processDetectedStation(foundStation);
+            return;
           }
+
+          if (isManualSnap && statusEl) {
+            statusEl.textContent = 'No Station QR found yet — move slightly closer or tap 🔦 Flash.';
+          }
+        } catch (e) {
         } finally {
           liveQrBusy = false;
         }
       }
 
-      async function toggleLiveQrTorch() {
-        if (!liveQrStream) return;
-        const track = liveQrStream.getVideoTracks()[0];
-        if (!track || typeof track.applyConstraints !== 'function') return;
-        try {
-          liveQrTorchOn = !liveQrTorchOn;
-          await track.applyConstraints({ advanced: [{ torch: liveQrTorchOn }] });
-          if ($('btn-torch-live-qr')) {
-            $('btn-torch-live-qr').textContent = liveQrTorchOn ? '🔦 Flash ON' : '🔦 Flash';
-          }
-        } catch (e) {
-          liveQrTorchOn = false;
-        }
-      }
-
       async function startLiveQrScanner() {
-        stopLiveQrScanner();
         const errBox = $('step1-error-box');
+        const wrap = $('live-qr-scanner-wrap');
+        const video = $('live-qr-video');
+        const statusEl = $('live-qr-status');
+        const torchBtn = $('btn-torch-live-qr');
+
         if (errBox) errBox.classList.add('hidden');
 
-        if (!window.isSecureContext) {
+        if (!window.isSecureContext && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1') {
           if (errBox) {
-            errBox.textContent = 'Android live camera requires HTTPS. Please open the https:// link, upload a QR photo, or enter the Station Card Code below.';
+            errBox.textContent = '⚠️ Live camera requires HTTPS. Please open the hosted HTTPS link, upload a QR photo, or enter the Station Card Code below.';
             errBox.classList.remove('hidden');
           }
           return;
@@ -3059,38 +3198,31 @@
 
         if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
           if (errBox) {
-            errBox.textContent = 'Live camera is unavailable in this browser. Open in Chrome, upload a QR photo, or enter the Station Card Code below.';
+            errBox.textContent = 'Live camera is unavailable in this browser. Use "Upload / Take QR Photo" or enter the Station Card Code below.';
             errBox.classList.remove('hidden');
           }
           return;
         }
 
-        const wrap = $('live-qr-scanner-wrap');
-        const video = $('live-qr-video');
-        const statusEl = $('live-qr-status');
-        if (wrap) wrap.classList.remove('hidden');
-        if (statusEl) statusEl.textContent = 'Starting rear camera...';
+        stopLiveQrScanner();
 
-        // Progressive camera constraints for maximum Android compatibility (prefer primary autofocus rear lens)
-        const constraintAttempts = [
-          { video: { facingMode: { exact: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
+        const constraintChain = [
           { video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
           { video: { facingMode: 'environment' }, audio: false },
           { video: true, audio: false }
         ];
 
         let stream = null;
-        for (let i = 0; i < constraintAttempts.length; i++) {
+        for (let i = 0; i < constraintChain.length; i++) {
           try {
-            stream = await navigator.mediaDevices.getUserMedia(constraintAttempts[i]);
+            stream = await navigator.mediaDevices.getUserMedia(constraintChain[i]);
             if (stream) break;
           } catch (e) {}
         }
 
         if (!stream) {
-          stopLiveQrScanner();
           if (errBox) {
-            errBox.textContent = 'Camera permission was blocked or unavailable. Allow camera access in browser settings, upload a QR photo, or enter the Station Card Code below.';
+            errBox.textContent = '⚠️ Camera permission denied or unavailable. Allow camera access, upload a QR photo, or enter the Station Card Code below.';
             errBox.classList.remove('hidden');
           }
           return;
@@ -3106,22 +3238,13 @@
             if (caps && Array.isArray(caps.focusMode) && caps.focusMode.indexOf('continuous') !== -1) {
               track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
             }
-            if (caps && caps.torch && $('btn-torch-live-qr')) {
-              $('btn-torch-live-qr').classList.remove('hidden');
+            if (caps && caps.torch && torchBtn) {
+              torchBtn.classList.remove('hidden');
             }
           }
         } catch (e) {}
 
-        if (video) {
-          video.setAttribute('playsinline', 'true');
-          video.setAttribute('autoplay', 'true');
-          video.setAttribute('muted', 'true');
-          video.muted = true;
-          video.srcObject = stream;
-          try { await video.play(); } catch (e) {}
-        }
-
-        // Safely initialize BarcodeDetector (guarded against missing Android Play Services support)
+        // Safely initialize BarcodeDetector
         liveQrDetector = null;
         if (typeof window.BarcodeDetector === 'function') {
           try {
@@ -3131,335 +3254,44 @@
           }
         }
 
+        if (wrap) wrap.classList.remove('hidden');
         if (statusEl) statusEl.textContent = 'Point camera at the Station QR card — auto-scanning...';
-        liveQrInterval = setInterval(() => scanVideoFrameForQr(false), 260);
+        if (video) {
+          video.srcObject = stream;
+          try { await video.play(); } catch (e) {}
+        }
+
+        liveQrInterval = setInterval(() => {
+          scanLiveVideoFrame(false);
+        }, 260);
       }
 
-      function createDemoProofImage(letter, teamName) {
-        const canvas = document.createElement('canvas');
-        canvas.width = 480;
-        canvas.height = 340;
-        const ctx = canvas.getContext('2d');
-        ctx.fillStyle = '#002B49';
-        ctx.fillRect(0, 0, 480, 340);
-        ctx.strokeStyle = '#0096D6';
-        ctx.lineWidth = 8;
-        ctx.strokeRect(14, 14, 452, 312);
-        ctx.fillStyle = '#0096D6';
-        ctx.font = 'bold 140px monospace';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(letter, 240, 155);
-        ctx.fillStyle = '#FFFFFF';
-        ctx.font = 'bold 18px sans-serif';
-        ctx.fillText('DEMO HUMAN-SHAPE PROOF: ' + teamName, 240, 278);
-        return canvas.toDataURL('image/jpeg', 0.8);
-      }
-
-      function extractStationIdFromText(raw) {
-        const text = String(raw || '').trim();
-        if (!text) return null;
-        const paramMatch = text.match(/[?&]s=([A-E])\b/i);
-        if (paramMatch) return paramMatch[1].toUpperCase();
-        const stationMatch = text.match(/\bSTATION[\s:_-]*([A-E])\b/i);
-        if (stationMatch) return stationMatch[1].toUpperCase();
-        // Match opaque Station Card Codes (e.g. PRN-49)
-        const upperClean = text.toUpperCase().replace(/\s+/g, '');
-        const stationIds = Object.keys(STATIONS);
-        for (let i = 0; i < stationIds.length; i++) {
-          const st = STATIONS[stationIds[i]];
-          if (st.cardCode && (upperClean === st.cardCode || upperClean === st.cardCode.replace('-', ''))) {
-            return st.id;
-          }
-        }
-        if (/^[A-E]$/i.test(text)) return text.toUpperCase();
-        return null;
-      }
-
-      async function detectStationFromQrSource(imgSource, fallbackDataUrl) {
-        // Tier 1: Native BarcodeDetector on FULL-RESOLUTION image/bitmap (no pre-compression loss on Android)
-        if (typeof window.BarcodeDetector === 'function') {
-          try {
-            const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
-            const codes = await detector.detect(imgSource);
-            for (let i = 0; i < codes.length; i++) {
-              const stId = extractStationIdFromText(codes[i].rawValue);
-              if (stId) return stId;
-            }
-          } catch (e) {}
-        }
-
-        // Tier 2: Pure-JS jsQR Decoder (High-res + Medium + Center Crops + High-Contrast for Android & iOS)
-        if (typeof window.jsQR === 'function') {
-          try {
-            const canvas = document.createElement('canvas');
-            const ctx = canvas.getContext('2d', { willReadFrequently: true });
-            const iw = imgSource.naturalWidth || imgSource.width;
-            const ih = imgSource.naturalHeight || imgSource.height;
-
-            // Pass 1 & 2: Full frame at up to 1400px and 800px
-            const widths = [Math.min(1400, iw), Math.min(800, iw)];
-            for (let pass = 0; pass < widths.length; pass++) {
-              const w = Math.max(1, Math.round(widths[pass]));
-              const h = Math.max(1, Math.round((ih * w) / Math.max(1, iw)));
-              canvas.width = w;
-              canvas.height = h;
-              ctx.drawImage(imgSource, 0, 0, w, h);
-              const stId = decodeQrFromCanvas(canvas, pass === 1);
-              if (stId) return stId;
-            }
-
-            // Pass 3 & 4: 65% and 45% center crops (handles QR cards photographed from a few feet away)
-            const cropRatios = [0.65, 0.45];
-            for (let c = 0; c < cropRatios.length; c++) {
-              const ratio = cropRatios[c];
-              const cropW = Math.max(1, Math.round(iw * ratio));
-              const cropH = Math.max(1, Math.round(ih * ratio));
-              const sx = Math.round((iw - cropW) / 2);
-              const sy = Math.round((ih - cropH) / 2);
-              canvas.width = Math.min(900, cropW);
-              canvas.height = Math.max(1, Math.round((cropH * canvas.width) / cropW));
-              ctx.drawImage(imgSource, sx, sy, cropW, cropH, 0, 0, canvas.width, canvas.height);
-              const croppedId = decodeQrFromCanvas(canvas, true);
-              if (croppedId) return croppedId;
-            }
-          } catch (e) {}
-        }
-
-        // Tier 3: Optional Gemini Vision API fallback
-        const apiKey = getActiveGeminiKey();
-        if (apiKey && fallbackDataUrl) {
-          const base64 = fallbackDataUrl.split(',')[1];
-          const res = await callGeminiApi(apiKey, [
-            { text: 'Read the QR code or station card code in this photo and return ONLY the station letter (A, B, C, D, or E) or card code. If none is found, reply NONE.' },
-            { inlineData: { mimeType: 'image/jpeg', data: base64 } }
-          ]);
-          if (res.ok && res.text) {
-            const stId = extractStationIdFromText(res.text);
-            if (stId) return stId;
-          }
-        }
-        return null;
-      }
-
-      function isQuotaError(status, errMsg) {
-        if (status === 429) return true;
-        return /quota|resource_exhausted|rate[\s_-]?limit|too many requests|limit exceeded/i.test(String(errMsg || ''));
-      }
-
-      async function callGeminiApi(apiKey, parts, generationConfig) {
-        const key = String(apiKey || '').trim();
-        if (!key) return { ok: false, status: 0, error: 'No Gemini API key configured.' };
-
-        let lastErr = { ok: false, status: 0, error: 'Unknown Gemini API error.' };
-        for (let i = 0; i < GEMINI_MODELS.length; i++) {
-          const model = GEMINI_MODELS[i];
-          const modelPath = model.indexOf('models/') === 0 ? model : ('models/' + model);
-          try {
-            const body = { contents: [{ parts: parts }] };
-            if (generationConfig) body.generationConfig = generationConfig;
-            const res = await fetch(
-              'https://generativelanguage.googleapis.com/v1beta/' + modelPath + ':generateContent?key=' + encodeURIComponent(key),
-              {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(body)
-              }
-            );
-            const json = await res.json().catch(() => ({}));
-            if (res.ok) {
-              const text = json && json.candidates && json.candidates[0] && json.candidates[0].content && json.candidates[0].content.parts && json.candidates[0].content.parts[0]
-                ? String(json.candidates[0].content.parts[0].text || '')
-                : '';
-              return { ok: true, status: res.status, text: text, model: modelPath };
-            }
-            const errMsg = (json && json.error && json.error.message) ? json.error.message : ('HTTP ' + res.status);
-            lastErr = { ok: false, status: res.status, error: errMsg, model: modelPath };
-            // Only retry next model on 404 (model not found); fail fast on invalid key (400/403) or quota/rate limit (429)
-            if (res.status !== 404) break;
-          } catch (e) {
-            lastErr = { ok: false, status: 0, error: (e && e.message) ? e.message : 'Network error' };
-          }
-        }
-        return lastErr;
-      }
-
-      async function verifyHumanShapeWithAI(dataUrl, targetLetter) {
-        const apiKey = getActiveGeminiKey();
-        if (apiKey) {
-          const base64 = dataUrl.split(',')[1];
-          const prompt =
-            'You are the Grumpy HP Smart LaserJet AI Judge for a corporate treasure hunt. ' +
-            'Inspect this photo and check if the people/hands are clearly forming the uppercase letter "' + targetLetter + '". ' +
-            'Respond ONLY in valid JSON: {"passed": true/false, "comment": "one witty printer-themed sentence"}.';
-
-          const res = await callGeminiApi(
-            apiKey,
-            [
-              { text: prompt },
-              { inlineData: { mimeType: 'image/jpeg', data: base64 } }
-            ],
-            { responseMimeType: 'application/json' }
-          );
-
-          if (res.ok && res.text) {
-            try {
-              const cleaned = res.text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
-              const parsed = JSON.parse(cleaned);
-              return {
-                passed: Boolean(parsed.passed),
-                quotaExceeded: false,
-                comment: String(parsed.comment || 'HP LaserJet AI processed your proof photo.')
-              };
-            } catch (e) {}
-          }
-
-          const quotaExceeded = isQuotaError(res.status, res.error);
-          return {
-            passed: false,
-            quotaExceeded: quotaExceeded,
-            comment: quotaExceeded
-              ? 'HP LaserJet AI quota reached (' + (res.error || '429') + '). Please submit your photo for manual verification.'
-              : 'HP LaserJet AI offline (' + (res.error || 'connection error') + '). Retake or use Host/Test Override.'
-          };
-        }
-
-        return {
-          passed: true,
-          quotaExceeded: false,
-          comment: 'HP Smart LaserJet Judge: Crisp alignment! That "' + targetLetter + '" passed with zero toner smudges.'
-        };
-      }
-
-      async function testGeminiApiKey() {
-        const statusEl = $('gemini-key-test-status');
-        const inputVal = ($('input-gemini-key') ? $('input-gemini-key').value : '').trim();
-        const keyToTest = inputVal || getActiveGeminiKey();
-        if (!keyToTest) {
-          if (statusEl) {
-            statusEl.style.color = 'var(--hp-warning)';
-            statusEl.textContent = '⚠️ Paste a Gemini API key first (or leave blank to use Auto-Accept mode).';
-          }
-          showToast('No Gemini API key entered to test.', 'info');
-          return { ok: false, skipped: true, detail: 'No key configured (Auto-Accept active)' };
-        }
-        if (statusEl) {
-          statusEl.style.color = 'var(--hp-blue-dark)';
-          statusEl.textContent = '🔄 Testing Gemini API key...';
-        }
-        const res = await callGeminiApi(keyToTest, [{ text: 'Reply with ONLY the word READY.' }]);
-        if (res.ok) {
-          if (statusEl) {
-            statusEl.style.color = 'var(--hp-success)';
-            statusEl.textContent = '✅ Gemini API key verified! Model: ' + res.model + ' (Response: ' + res.text.trim().slice(0, 24) + ')';
-          }
-          showToast('Gemini API key verified (' + res.model + ')!', 'success');
-          return { ok: true, detail: res.model + ' OK' };
-        } else {
-          if (statusEl) {
-            statusEl.style.color = 'var(--hp-danger)';
-            statusEl.textContent = '❌ Gemini API test failed (' + (res.status || 'network') + '): ' + res.error;
-          }
-          showToast('Gemini API key test failed: ' + res.error, 'error');
-          return { ok: false, detail: res.error };
-        }
-      }
-
-      async function runCompatibilityDiagnostics() {
-        const out = $('host-diagnostics-output');
-        if (!out) return;
-        out.classList.remove('hidden');
-        out.innerHTML = 'Running UI, Android/iOS, QR, Firebase &amp; Gemini diagnostics...';
-
-        const results = [];
-        const add = (pass, label, detail) => {
-          results.push((pass === true ? '✅ ' : (pass === 'warn' ? '⚠️ ' : '❌ ')) + '<strong>' + escapeHtml(label) + ':</strong> ' + escapeHtml(detail));
-        };
-
-        // 1. UI & Core DOM Integrity
-        const requiredIds = [
-          'player-register', 'player-lobby', 'player-hub', 'input-qr-photo', 'input-human-photo',
-          'btn-open-live-qr', 'live-qr-video', 'form-station-card-code', 'host-leaderboard-body'
-        ];
-        const missingIds = requiredIds.filter((id) => !$(id));
-        add(missingIds.length === 0, 'UI DOM Integrity', missingIds.length === 0 ? 'All core Player & Host views present' : ('Missing: ' + missingIds.join(', ')));
-
-        // 2. OS Detection & Input Compatibility (Android / iOS)
-        const qrInput = $('input-qr-photo');
-        const hasCapture = qrInput ? qrInput.hasAttribute('capture') : false;
-        const srStyle = qrInput ? window.getComputedStyle(qrInput) : null;
-        const safeHidden = srStyle && srStyle.display !== 'none';
-        add(safeHidden, 'File Input Visibility (Android/iOS)', 'OS=' + deviceOS.toUpperCase() + ', display=' + (srStyle ? srStyle.display : 'n/a') + ', capture=' + (hasCapture ? 'environment (iOS)' : 'removed (Android/Desktop)'));
-
-        // 3. Camera & HTTPS Secure Context
-        const hasMedia = !!(navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function');
-        add(window.isSecureContext && hasMedia ? true : 'warn', 'Live Camera API (Android/iOS)', (window.isSecureContext ? 'HTTPS Secure' : 'Non-HTTPS (camera blocked on mobile)') + ', getUserMedia=' + (hasMedia ? 'available' : 'unavailable'));
-
-        // 4. QR Decoders (BarcodeDetector + jsQR)
-        const hasJsQr = typeof window.jsQR === 'function';
-        const hasNativeQr = typeof window.BarcodeDetector === 'function';
-        add(hasJsQr || hasNativeQr, 'QR Code Decoders', 'jsQR=' + (hasJsQr ? 'loaded (iOS/Android/Firefox)' : 'missing') + ', BarcodeDetector=' + (hasNativeQr ? 'available' : 'not supported (using jsQR)'));
-
-        // 5. Card Code & URL Parser Unit Check
-        const parserOk =
-          extractStationIdFromText('https://example.com/?s=C') === 'C' &&
-          extractStationIdFromText('PRN-49') === 'A' &&
-          extractStationIdFromText('SPL-17') === 'E';
-        add(parserOk, 'QR & Card Code Parser', parserOk ? 'URL (?s=A-E) & Card Codes (PRN-49..SPL-17) verified' : 'Parser mismatch');
-
-        // 6. Firebase RTDB Connectivity
-        if (cloudSyncUrl) {
-          try {
-            const fbRes = await fetch(cloudSyncUrl + '/hp_wv_hunt/gameState.json', { cache: 'no-store' });
-            add(fbRes.ok, 'Firebase RTDB Sync', fbRes.ok ? ('Connected (HTTP ' + fbRes.status + ')') : ('Failed HTTP ' + fbRes.status));
-          } catch (e) {
-            add(false, 'Firebase RTDB Sync', 'Network error reaching ' + cloudSyncUrl);
-          }
-        } else {
-          add('warn', 'Firebase RTDB Sync', 'Not configured (Local Browser sync only)');
-        }
-
-        // 7. Gemini API Key Check
-        const gRes = await testGeminiApiKey();
-        add(gRes.ok ? true : (gRes.skipped ? 'warn' : false), 'Gemini Vision API', gRes.detail);
-
-        out.innerHTML = results.map((r) => '<div>' + r + '</div>').join('');
-      }
-
-      function tryProcessPendingStationScan() {
-        if (!pendingScannedStation) return;
-        if (currentMode !== 'player' || gameState.gameStatus !== 'STARTED') return;
-        const team = getActiveTeam();
-        if (!team || team.finishedAt || team.currentStopIndex >= 5) return;
-        const stId = pendingScannedStation;
-        pendingScannedStation = null;
+      async function toggleLiveQrTorch() {
+        if (!liveQrStream) return;
+        const track = liveQrStream.getVideoTracks()[0];
+        if (!track || typeof track.applyConstraints !== 'function') return;
         try {
-          const cleanUrl = new URL(window.location.href);
-          cleanUrl.searchParams.delete('s');
-          window.history.replaceState({}, '', cleanUrl.toString());
-        } catch (e) {}
-        processStep1StationResult(stId);
+          liveQrTorchOn = !liveQrTorchOn;
+          await track.applyConstraints({ advanced: [{ torch: liveQrTorchOn }] });
+          const torchBtn = $('btn-torch-live-qr');
+          if (torchBtn) torchBtn.textContent = liveQrTorchOn ? '🔦 Flash ON' : '🔦 Flash';
+        } catch (e) {
+          liveQrTorchOn = false;
+        }
       }
 
-      function processStep1StationResult(scannedStationId) {
+      // -------------------- 9. STEP 1 & STEP 2 GAMEPLAY HANDLERS --------------------
+      function processDetectedStation(stationId) {
         const team = getActiveTeam();
-        if (!team || team.currentStopIndex >= 5) return;
+        if (!team || gameState.gameStatus !== 'STARTED' || team.finishedAt || team.currentStopIndex >= 5) return;
 
-        const expectedStationId = team.routeOrder[team.currentStopIndex];
         const errBox = $('step1-error-box');
         if (errBox) errBox.classList.add('hidden');
 
-        if (!scannedStationId) {
+        const expectedStationId = team.routeOrder[team.currentStopIndex];
+        if (stationId !== expectedStationId) {
           if (errBox) {
-            errBox.textContent = '🖨️ Paper jam! Could not read a valid Station QR code in that photo. Move closer in good light, or scan the QR directly with your phone camera.';
-            errBox.classList.remove('hidden');
-          }
-          return;
-        }
-
-        if (scannedStationId !== expectedStationId) {
-          if (errBox) {
-            errBox.textContent = '🚫 Wrong stop! Paper jam—check your current clue and try another spot.';
+            errBox.textContent = '🚫 Wrong Station! That is not your current stop (Stop ' + (team.currentStopIndex + 1) + ' of 5). Follow your riddle and try again!';
             errBox.classList.remove('hidden');
           }
           showToast('Wrong station QR! Check your current clue.', 'error');
@@ -3468,118 +3300,156 @@
 
         team.qrVerifiedForStop = team.currentStopIndex;
         saveTeams(team);
-        stopLiveQrScanner();
-        const st = STATIONS[expectedStationId];
-        showToast('QR Verified! Sequence letter "' + st.letter + '" unlocked!', 'success');
+        const stObj = STATIONS[expectedStationId];
+        showToast('Station verified! Sequence letter "' + stObj.letter + '" unlocked!', 'success');
         renderAll(true);
       }
 
-      function acceptStep2HumanProof(dataUrl, aiComment) {
+      function tryProcessPendingStationScan() {
+        if (!pendingScannedStation) return;
         const team = getActiveTeam();
-        if (!team || team.currentStopIndex >= 5) return;
-
-        const expectedStationId = team.routeOrder[team.currentStopIndex];
-        const st = STATIONS[expectedStationId];
-
-        if (team.letters.indexOf(st.letter) === -1) {
-          team.letters.push(st.letter);
-        }
-
-        const photoRecord = {
-          stationId: expectedStationId,
-          letter: st.letter,
-          dataUrl: dataUrl,
-          comment: aiComment || 'Verified by HP Smart Printer AI',
-          timestamp: Date.now()
-        };
-        team.photos.push(photoRecord);
-
-        team.currentStopIndex += 1;
-        team.qrVerifiedForStop = -1;
-        saveTeams(team);
-        savePhotoToCloud(team, photoRecord);
-
-        clearTransientStationUI();
-        showToast('Letter "' + st.letter + '" added to tray! ' + (team.currentStopIndex >= 5 ? 'Unscramble the final word!' : 'Next clue unlocked!'), 'success');
-        renderAll(true);
+        if (!team || gameState.gameStatus !== 'STARTED' || team.finishedAt || team.currentStopIndex >= 5) return;
+        const st = pendingScannedStation;
+        pendingScannedStation = null;
+        processDetectedStation(st);
       }
 
       async function handleQrPhotoUpload(e) {
-        const file = e.target.files && e.target.files[0];
+        const input = e.target;
+        const file = input && input.files && input.files[0];
         if (!file) return;
-        const preview = $('qr-photo-preview');
-        const statusEl = $('step1-scanning-status');
+
         const errBox = $('step1-error-box');
+        const scanBox = $('step1-scanning-status');
+        const preview = $('qr-photo-preview');
         if (errBox) errBox.classList.add('hidden');
-        if (statusEl) statusEl.classList.remove('hidden');
+        if (scanBox) scanBox.classList.remove('hidden');
 
-        let objUrl = null;
         try {
-          // Load full-resolution image directly for scanning (prevents JPEG compression from blurring QR modules on Android)
-          let fullSource = null;
-          if (typeof window.createImageBitmap === 'function') {
-            try {
-              fullSource = await window.createImageBitmap(file);
-            } catch (err) {
-              fullSource = null;
-            }
-          }
-
-          const previewDataUrl = await compressImageFile(file, 720, 0.75);
+          const previewDataUrl = await compressImageFile(file, 900, 0.8);
           if (preview) {
             preview.src = previewDataUrl;
             preview.classList.remove('hidden');
           }
+          const detectedStation = await detectStationFromQrSource(file, previewDataUrl);
+          if (scanBox) scanBox.classList.add('hidden');
 
-          if (!fullSource) {
-            fullSource = await new Promise((res, rej) => {
-              const img = new Image();
-              if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
-                objUrl = URL.createObjectURL(file);
-                img.onload = () => res(img);
-                img.onerror = () => {
-                  img.onload = () => res(img);
-                  img.onerror = rej;
-                  img.src = previewDataUrl;
-                };
-                img.src = objUrl;
-              } else {
-                img.onload = () => res(img);
-                img.onerror = rej;
-                img.src = previewDataUrl;
-              }
-            });
+          if (!detectedStation) {
+            if (errBox) {
+              errBox.textContent = '🖨️ Paper jam! Could not read a valid Station QR code from that photo. Try moving closer, using the Live Scanner, or entering the Station Card Code below.';
+              errBox.classList.remove('hidden');
+            }
+          } else {
+            processDetectedStation(detectedStation);
           }
-
-          const detectedId = await detectStationFromQrSource(fullSource, previewDataUrl);
-          if (fullSource && typeof fullSource.close === 'function') {
-            try { fullSource.close(); } catch (err) {}
-          }
-          if (statusEl) statusEl.classList.add('hidden');
-          processStep1StationResult(detectedId);
         } catch (err) {
-          if (statusEl) statusEl.classList.add('hidden');
+          if (scanBox) scanBox.classList.add('hidden');
           if (errBox) {
-            errBox.textContent = 'Could not process QR photo. Try the Live QR Camera Scanner or enter the Station Card Code below.';
+            errBox.textContent = 'Could not process that photo. Please try again or enter the Station Card Code below.';
             errBox.classList.remove('hidden');
           }
         } finally {
-          if (objUrl) {
-            try { URL.revokeObjectURL(objUrl); } catch (err) {}
-          }
-          // Reset input so Android always fires change even if retaking/re-picking
-          try { e.target.value = ''; } catch (err) {}
+          input.value = '';
         }
       }
 
-      async function handleHumanPhotoUpload(e) {
-        const file = e.target.files && e.target.files[0];
-        const team = getActiveTeam();
-        if (!file || !team || team.currentStopIndex >= 5) return;
-        if (team.qrVerifiedForStop !== team.currentStopIndex) return;
+      async function verifyHumanShapeWithAI(dataUrl, targetLetter) {
+        const apiKey = getActiveGeminiKey();
+        if (!apiKey) {
+          return {
+            passed: true,
+            comment: 'HP Smart Printer approved your human-shape "' + targetLetter + '" formation! (Verified in Host Photo Gallery)'
+          };
+        }
 
-        const expectedStationId = team.routeOrder[team.currentStopIndex];
-        const targetLetter = STATIONS[expectedStationId].letter;
+        const base64 = dataUrl.split(',')[1];
+        const prompt =
+          'You are a witty, slightly grumpy HP LaserJet printer judging a team treasure hunt photo. ' +
+          'The team is supposed to form a human shape (with their bodies, arms, or hands) of the letter "' + targetLetter + '". ' +
+          'Be fun and reasonably generous if they genuinely attempted the letter, but reject random floor/blank/unrelated photos. ' +
+          'Respond strictly in JSON: {"passed": true/false, "comment": "one witty HP printer sentence"}';
+
+        try {
+          const res = await callGeminiApi(apiKey, [
+            { text: prompt },
+            { inlineData: { mimeType: 'image/jpeg', data: base64 } }
+          ], true);
+
+          if (!res.ok) {
+            if (isQuotaError(res)) {
+              return {
+                passed: false,
+                quotaError: true,
+                comment: '🖨️ AI Printer ink quota reached (' + res.message + '). Tap "Submit Photo for Manual Verification" below so the Host can verify your photo!'
+              };
+            }
+            return {
+              passed: false,
+              comment: '⚠️ AI Judge error (' + res.message + '). You can retry or use Host Override below.'
+            };
+          }
+
+          const cleaned = String(res.text || '').replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+          const parsed = JSON.parse(cleaned);
+          return {
+            passed: Boolean(parsed.passed),
+            comment: String(parsed.comment || (parsed.passed ? 'Print job approved!' : 'Toner smudge — try forming the letter more clearly!'))
+          };
+        } catch (e) {
+          return {
+            passed: false,
+            comment: '⚠️ Could not reach Gemini AI Judge (' + (e && e.message ? e.message : 'network error') + '). Retry or use Host Override below.'
+          };
+        }
+      }
+
+      function completeCurrentStopWithPhoto(dataUrl, comment) {
+        const team = getActiveTeam();
+        if (!team || team.currentStopIndex >= 5) return;
+
+        const stationId = team.routeOrder[team.currentStopIndex];
+        const stObj = STATIONS[stationId];
+
+        if (team.letters.indexOf(stObj.letter) === -1) {
+          team.letters.push(stObj.letter);
+        }
+
+        const photoRecord = {
+          stationId: stationId,
+          letter: stObj.letter,
+          dataUrl: dataUrl,
+          comment: comment || 'Verified!',
+          timestamp: Date.now()
+        };
+
+        team.photos = (team.photos || []).filter((p) => p.stationId !== stationId);
+        team.photos.push(photoRecord);
+
+        team.currentStopIndex = Math.min(5, team.currentStopIndex + 1);
+        team.qrVerifiedForStop = -1;
+
+        saveTeams(team);
+        savePhotoToCloud(team, photoRecord);
+        clearTransientStationUI();
+
+        if (team.currentStopIndex >= 5) {
+          showToast('All 5 stations complete! Unscramble your 6 letters to finish!', 'success');
+        } else {
+          showToast('Letter "' + stObj.letter + '" collected! Next clue unlocked.', 'success');
+        }
+        renderAll(true);
+      }
+
+      async function handleHumanPhotoUpload(e) {
+        const input = e.target;
+        const file = input && input.files && input.files[0];
+        if (!file) return;
+
+        const team = getActiveTeam();
+        if (!team || team.qrVerifiedForStop !== team.currentStopIndex) return;
+
+        const stationId = team.routeOrder[team.currentStopIndex];
+        const stObj = STATIONS[stationId];
 
         const preview = $('human-photo-preview');
         const statusEl = $('step2-scanning-status');
@@ -3593,30 +3463,45 @@
           overrideBtn.className = 'btn btn-secondary btn-sm btn-full hidden';
           overrideBtn.dataset.manualVerify = '0';
         }
-        if (statusEl) statusEl.classList.remove('hidden');
+        if (statusEl) {
+          statusEl.textContent = isHeicFile(file)
+            ? '🔄 Converting HEIC photo to JPEG...'
+            : '🤖 HP Smart Printer AI Judge is inspecting your human-shape formation...';
+          statusEl.classList.remove('hidden');
+        }
 
         try {
           const dataUrl = await compressImageFile(file, 640, 0.7);
+          if (statusEl) {
+            statusEl.textContent = '🤖 HP Smart Printer AI Judge is inspecting your human-shape formation...';
+          }
           pendingHumanPhotoDataUrl = dataUrl;
           if (preview) {
             preview.src = dataUrl;
             preview.classList.remove('hidden');
           }
 
-          const verdict = await verifyHumanShapeWithAI(dataUrl, targetLetter);
+          const verdict = await verifyHumanShapeWithAI(dataUrl, stObj.letter);
           if (statusEl) statusEl.classList.add('hidden');
 
           if (verdict.passed) {
-            acceptStep2HumanProof(dataUrl, verdict.comment);
+            if (feedbackEl) {
+              feedbackEl.className = 'alert-box alert-success';
+              feedbackEl.textContent = '✅ ' + verdict.comment;
+              feedbackEl.classList.remove('hidden');
+            }
+            setTimeout(() => {
+              completeCurrentStopWithPhoto(dataUrl, verdict.comment);
+            }, 900);
           } else {
             if (feedbackEl) {
-              feedbackEl.className = verdict.quotaExceeded ? 'alert-box alert-warning' : 'alert-box alert-error';
-              feedbackEl.textContent = '🖨️ ' + verdict.comment;
+              feedbackEl.className = 'alert-box ' + (verdict.quotaError ? 'alert-warning' : 'alert-error');
+              feedbackEl.textContent = verdict.comment;
               feedbackEl.classList.remove('hidden');
             }
             if (overrideBtn) {
-              if (verdict.quotaExceeded) {
-                overrideBtn.textContent = 'Submit Photo for Manual Verification';
+              if (verdict.quotaError) {
+                overrideBtn.textContent = '📤 Submit Photo for Manual Verification';
                 overrideBtn.className = 'btn btn-primary btn-sm btn-full';
                 overrideBtn.dataset.manualVerify = '1';
               } else {
@@ -3624,162 +3509,108 @@
                 overrideBtn.className = 'btn btn-secondary btn-sm btn-full';
                 overrideBtn.dataset.manualVerify = '0';
               }
+              overrideBtn.classList.remove('hidden');
             }
           }
         } catch (err) {
           if (statusEl) statusEl.classList.add('hidden');
           if (feedbackEl) {
             feedbackEl.className = 'alert-box alert-error';
-            feedbackEl.textContent = 'Could not process photo. Please retake or use override.';
+            feedbackEl.textContent = 'Could not read that image file. Please try another photo (JPEG, PNG, or HEIC).';
             feedbackEl.classList.remove('hidden');
           }
-          if (overrideBtn && pendingHumanPhotoDataUrl) {
-            overrideBtn.textContent = 'Host / Test Override — Accept Photo';
-            overrideBtn.className = 'btn btn-secondary btn-sm btn-full';
-            overrideBtn.dataset.manualVerify = '0';
-          }
         } finally {
-          try { e.target.value = ''; } catch (err) {}
+          input.value = '';
         }
       }
 
-      // -------------------- 8. FINAL UNSCRAMBLE --------------------
-      function renderUnscramble(team) {
-        const slotsEl = $('unscramble-answer-slots');
-        const tilesEl = $('unscramble-letter-tiles');
-        if (!slotsEl || !tilesEl) return;
-
-        slotsEl.innerHTML = '';
-        for (let i = 0; i < FINAL_WORD.length; i++) {
-          const slot = document.createElement('div');
-          slot.className = 'answer-slot';
-          const chosen = unscrambleSelection[i];
-          slot.textContent = chosen ? chosen.letter : '';
-          slotsEl.appendChild(slot);
-        }
-
-        tilesEl.innerHTML = '';
-        team.letters.forEach((ltr, idx) => {
-          const used = unscrambleSelection.some((item) => item.idx === idx);
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.className = 'tile-btn';
-          btn.textContent = ltr;
-          btn.disabled = used;
-          btn.addEventListener('click', () => {
-            if ($('unscramble-error')) $('unscramble-error').classList.add('hidden');
-            unscrambleSelection.push({ idx: idx, letter: ltr });
-            renderUnscramble(team);
-          });
-          tilesEl.appendChild(btn);
-        });
-      }
-
-      function handleUnscrambleSubmit() {
-        const team = getActiveTeam();
-        if (!team) return;
-        const guess = unscrambleSelection.map((x) => x.letter).join('');
-        const errEl = $('unscramble-error');
-        if (guess.length < FINAL_WORD.length) {
-          if (errEl) {
-            errEl.textContent = 'Tap all 6 letters before submitting!';
-            errEl.classList.remove('hidden');
-          }
-          return;
-        }
-        if (guess.toUpperCase() !== FINAL_WORD) {
-          if (errEl) {
-            errEl.textContent = '🖨️ Paper jam! "' + guess + '" is not the secret word. Clear and try again!';
-            errEl.classList.remove('hidden');
-          }
-          return;
-        }
-
-        team.finishedAt = Date.now();
-        saveTeams(team);
-        showToast('🏆 CONGRATULATIONS! You solved QRCODE!', 'success');
-        renderAll(true);
-      }
-
-      // -------------------- 9. PLAYER VIEW RENDERING --------------------
+      // -------------------- 10. RENDERING (PLAYER & HOST) --------------------
       function renderPlayerView() {
         const regCard = $('player-register');
         const lobbyCard = $('player-lobby');
-        const hubCard = $('player-hub');
+        const hubEl = $('player-hub');
         const liveBanner = $('register-live-banner');
-
         const team = getActiveTeam();
+
         if (liveBanner) {
           liveBanner.classList.toggle('hidden', gameState.gameStatus !== 'STARTED');
         }
 
+        // Case A: No active team -> Show Registration
         if (!team) {
           if (regCard) regCard.classList.remove('hidden');
           if (lobbyCard) lobbyCard.classList.add('hidden');
-          if (hubCard) hubCard.classList.add('hidden');
-          renderJoinTeamsList();
+          if (hubEl) hubEl.classList.add('hidden');
+          if (currentRegTab === 'join') renderJoinTeamsList();
           return;
         }
 
+        // Case B: Team registered, waiting for Host to start
         if (gameState.gameStatus !== 'STARTED') {
           if (regCard) regCard.classList.add('hidden');
           if (lobbyCard) lobbyCard.classList.remove('hidden');
-          if (hubCard) hubCard.classList.add('hidden');
+          if (hubEl) hubEl.classList.add('hidden');
 
           if ($('lobby-team-name')) $('lobby-team-name').textContent = team.name;
           if ($('lobby-roster-badge')) $('lobby-roster-badge').textContent = team.members.length + ' / ' + MAX_PLAYERS + ' Players';
 
-          const rosterList = $('lobby-roster-list');
-          if (rosterList) {
-            rosterList.innerHTML = '';
+          const listEl = $('lobby-roster-list');
+          if (listEl) {
+            listEl.innerHTML = '';
             team.members.forEach((m, idx) => {
               const li = document.createElement('li');
               li.className = 'roster-item';
-              li.innerHTML =
-                '<span>' + escapeHtml(m) + '</span>' +
-                (idx === 0 ? '<span class="badge badge-blue">CAPTAIN</span>' : '<span class="text-xs text-muted">MEMBER</span>');
-              rosterList.appendChild(li);
+              li.innerHTML = '<span>' + escapeHtml(m) + '</span>' + (idx === 0 ? '<span class="badge badge-blue">Captain</span>' : '');
+              listEl.appendChild(li);
             });
           }
 
           const addForm = $('lobby-add-member-form');
           if (addForm) {
             addForm.classList.toggle('hidden', team.members.length >= MAX_PLAYERS);
+            addForm.style.display = team.members.length >= MAX_PLAYERS ? 'none' : 'flex';
           }
           return;
         }
 
+        // Case C: Hunt Started -> Show Active Game Hub
         if (regCard) regCard.classList.add('hidden');
         if (lobbyCard) lobbyCard.classList.add('hidden');
-        if (hubCard) hubCard.classList.remove('hidden');
+        if (hubEl) hubEl.classList.remove('hidden');
 
         if ($('hub-team-name')) $('hub-team-name').textContent = team.name;
-        if ($('hub-members-line')) $('hub-members-line').textContent = team.members.join(' • ');
+        if ($('hub-members-line')) $('hub-members-line').textContent = 'Squad (' + team.members.length + '): ' + team.members.join(', ');
 
-        const elapsedMs = (team.finishedAt || Date.now()) - getTeamStartTime(team);
-        if ($('hub-timer')) $('hub-timer').textContent = formatDuration(elapsedMs);
-
+        // Stop Tracker
         const tracker = $('hub-stop-tracker');
         if (tracker) {
           tracker.innerHTML = '';
           for (let i = 0; i < 5; i++) {
             const pill = document.createElement('div');
-            const isDone = i < team.currentStopIndex;
-            const isCurrent = i === team.currentStopIndex && !team.finishedAt;
-            pill.className = 'stop-pill' + (isDone ? ' done' : (isCurrent ? ' current' : ''));
-            pill.innerHTML = '<span>STOP ' + (i + 1) + '</span><span>' + (isDone ? '✓' : (isCurrent ? '●' : '🔒')) + '</span>';
+            let cls = 'stop-pill';
+            let mark = '•';
+            if (i < team.currentStopIndex) {
+              cls += ' done';
+              mark = '✓';
+            } else if (i === team.currentStopIndex && !team.finishedAt) {
+              cls += ' current';
+              mark = 'NOW';
+            }
+            pill.className = cls;
+            pill.innerHTML = '<span>S' + (i + 1) + '</span><span>' + mark + '</span>';
             tracker.appendChild(pill);
           }
         }
 
+        // 6-Slot Letter Tray
         const tray = $('hub-letter-tray');
         if (tray) {
           tray.innerHTML = '';
           for (let i = 0; i < 6; i++) {
             const slot = document.createElement('div');
-            const ltr = team.letters[i];
-            slot.className = 'letter-slot' + (ltr ? ' filled' : '') + (i === 0 ? ' starter' : '');
-            slot.textContent = ltr || '?';
+            const ch = team.letters[i];
+            slot.className = 'letter-slot' + (ch ? ' filled' : '') + (i === 0 ? ' starter' : '');
+            slot.textContent = ch || '?';
             tray.appendChild(slot);
           }
         }
@@ -3788,6 +3619,7 @@
         const unscrambleCard = $('hub-unscramble-card');
         const victoryCard = $('hub-victory-card');
 
+        // Sub-case C1: Finished!
         if (team.finishedAt) {
           if (clueCard) clueCard.classList.add('hidden');
           if (unscrambleCard) unscrambleCard.classList.add('hidden');
@@ -3796,77 +3628,71 @@
           if ($('victory-team-name')) $('victory-team-name').textContent = team.name;
           if ($('victory-time')) $('victory-time').textContent = formatDuration(team.finishedAt - getTeamStartTime(team));
 
-          fetchTeamPhotosForVictory(team);
-
           const strip = $('victory-photo-strip');
           if (strip) {
             strip.innerHTML = '';
-            team.photos.forEach((p) => {
+            (team.photos || []).forEach((p) => {
               const card = document.createElement('div');
               card.className = 'photo-card';
               card.innerHTML =
                 (p.dataUrl
-                  ? '<img src="' + p.dataUrl + '" alt="Letter ' + escapeHtml(p.letter) + '" style="height: 110px;" />'
-                  : '<div style="height: 110px; display: flex; align-items: center; justify-content: center; background: var(--hp-bg); font-family: var(--font-mono); font-size: 0.75rem; color: var(--hp-muted);">Saved in Cloud</div>') +
-                '<div style="padding: 6px; text-align: center; font-family: var(--font-mono); font-weight: 800; color: var(--hp-navy);">LETTER ' + escapeHtml(p.letter) + '</div>';
+                  ? '<img src="' + p.dataUrl + '" alt="Letter ' + escapeHtml(p.letter) + '" style="height:100px;" />'
+                  : '<div style="height:100px;display:flex;align-items:center;justify-content:center;background:var(--hp-bg);font-size:0.7rem;color:var(--hp-muted);">Synced in Cloud</div>') +
+                '<div style="padding:6px;font-family:var(--font-mono);font-size:0.72rem;font-weight:700;">Letter ' + escapeHtml(p.letter) + '</div>';
               strip.appendChild(card);
             });
           }
+          fetchTeamPhotosForVictory(team);
           return;
         }
 
+        // Sub-case C2: All 5 stops done -> Unscramble
         if (team.currentStopIndex >= 5) {
           if (clueCard) clueCard.classList.add('hidden');
           if (unscrambleCard) unscrambleCard.classList.remove('hidden');
           if (victoryCard) victoryCard.classList.add('hidden');
-          renderUnscramble(team);
+          renderUnscrambleBoard(team);
           return;
         }
 
+        // Sub-case C3: Active Station (2-Step Flow)
         if (clueCard) clueCard.classList.remove('hidden');
         if (unscrambleCard) unscrambleCard.classList.add('hidden');
         if (victoryCard) victoryCard.classList.add('hidden');
 
-        // Keep Demo Simulator hidden from regular players
-        if ($('demo-simulator-details')) {
-          $('demo-simulator-details').classList.toggle('hidden', !isDemoEnabled());
-        }
-
-        const stId = team.routeOrder[team.currentStopIndex];
-        const st = STATIONS[stId];
-        const step1Done = team.qrVerifiedForStop === team.currentStopIndex;
+        const currentStationId = team.routeOrder[team.currentStopIndex];
+        const stObj = STATIONS[currentStationId];
+        const qrDone = team.qrVerifiedForStop === team.currentStopIndex;
 
         if ($('clue-stop-badge')) $('clue-stop-badge').textContent = 'STOP ' + (team.currentStopIndex + 1) + ' OF 5';
-        if ($('clue-riddle-text')) $('clue-riddle-text').textContent = st.riddle;
-        if ($('clue-stuck-hint')) $('clue-stuck-hint').textContent = st.stuckHint;
+        if ($('clue-riddle-text')) $('clue-riddle-text').textContent = stObj.riddle;
+        if ($('clue-stuck-hint')) $('clue-stuck-hint').textContent = stObj.stuckHint;
 
         const step1Box = $('step1-box');
         const step1Badge = $('step1-status-badge');
-        const step1RevealedBox = $('step1-revealed-box');
+        const step1Revealed = $('step1-revealed-box');
         const step2Box = $('step2-box');
         const step2Badge = $('step2-status-badge');
         const step2Instr = $('step2-instructions');
         const labelHuman = $('label-human-photo');
         const inputHuman = $('input-human-photo');
 
-        if (step1Done) {
+        if (qrDone) {
           if (step1Box) step1Box.className = 'step-box done';
           if (step1Badge) { step1Badge.className = 'badge badge-success'; step1Badge.textContent = 'VERIFIED ✓'; }
-          if (step1RevealedBox) step1RevealedBox.classList.remove('hidden');
-          if ($('step1-revealed-letter')) $('step1-revealed-letter').textContent = st.letter;
-          if ($('step1-revealed-sub')) $('step1-revealed-sub').textContent = st.letterRiddle;
+          if (step1Revealed) step1Revealed.classList.remove('hidden');
+          if ($('step1-revealed-letter')) $('step1-revealed-letter').textContent = stObj.letter;
+          if ($('step1-revealed-sub')) $('step1-revealed-sub').textContent = 'Form the letter "' + stObj.letter + '" with your team in Step 2 below!';
 
           if (step2Box) step2Box.className = 'step-box active';
-          if (step2Badge) { step2Badge.className = 'badge badge-blue'; step2Badge.textContent = 'ACTION REQUIRED'; }
-          if (step2Instr) {
-            step2Instr.innerHTML = 'Form the letter <strong class="font-mono" style="color: var(--hp-navy);">' + escapeHtml(st.letter) + '</strong> using your team\'s bodies/hands and upload the photo for HP Smart Printer AI verification.';
-          }
+          if (step2Badge) { step2Badge.className = 'badge badge-blue'; step2Badge.textContent = 'UNLOCKED'; }
+          if (step2Instr) step2Instr.textContent = 'Gather your squad and form a human shape of the letter "' + stObj.letter + '", then upload your photo for verification!';
           if (labelHuman) labelHuman.classList.remove('disabled');
           if (inputHuman) inputHuman.disabled = false;
         } else {
           if (step1Box) step1Box.className = 'step-box active';
           if (step1Badge) { step1Badge.className = 'badge badge-blue'; step1Badge.textContent = 'REQUIRED'; }
-          if (step1RevealedBox) step1RevealedBox.classList.add('hidden');
+          if (step1Revealed) step1Revealed.classList.add('hidden');
 
           if (step2Box) step2Box.className = 'step-box locked';
           if (step2Badge) { step2Badge.className = 'badge badge-gray'; step2Badge.textContent = 'LOCKED'; }
@@ -3874,305 +3700,426 @@
           if (labelHuman) labelHuman.classList.add('disabled');
           if (inputHuman) inputHuman.disabled = true;
         }
+
+        // Demo Simulator visibility (Host Preview or ?demo=1 only)
+        if ($('demo-simulator-details')) {
+          $('demo-simulator-details').classList.toggle('hidden', !isDemoEnabled());
+        }
       }
 
-      // -------------------- 10. HOST COMMAND CENTER RENDERING --------------------
+      function renderUnscrambleBoard(team) {
+        const slotsEl = $('unscramble-answer-slots');
+        const tilesEl = $('unscramble-letter-tiles');
+        if (!slotsEl || !tilesEl) return;
+
+        const letters = team.letters.slice(0, 6);
+
+        slotsEl.innerHTML = '';
+        for (let i = 0; i < 6; i++) {
+          const slot = document.createElement('div');
+          slot.className = 'answer-slot';
+          const tileIdx = unscrambleSelection[i];
+          slot.textContent = typeof tileIdx === 'number' ? letters[tileIdx] : '';
+          slotsEl.appendChild(slot);
+        }
+
+        tilesEl.innerHTML = '';
+        letters.forEach((ch, idx) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'tile-btn';
+          btn.textContent = ch;
+          btn.disabled = unscrambleSelection.indexOf(idx) !== -1;
+          btn.addEventListener('click', () => {
+            if (unscrambleSelection.length < 6 && unscrambleSelection.indexOf(idx) === -1) {
+              unscrambleSelection.push(idx);
+              if ($('unscramble-error')) $('unscramble-error').classList.add('hidden');
+              renderUnscrambleBoard(team);
+            }
+          });
+          tilesEl.appendChild(btn);
+        });
+      }
+
       function renderHostShareLinks() {
         const playerUrl = buildGameUrl({});
         const hostUrl = buildGameUrl({ mode: 'host' });
-        const isPlaceholder = isSandboxedLocation() && !customBaseUrl;
+        const sandboxed = isSandboxedLocation() && !String(customBaseUrl || '').trim();
 
         if ($('host-preview-url-warning')) {
-          $('host-preview-url-warning').classList.toggle('hidden', !isPlaceholder);
+          $('host-preview-url-warning').classList.toggle('hidden', !sandboxed);
+        }
+        if ($('input-host-base-url') && document.activeElement !== $('input-host-base-url')) {
+          $('input-host-base-url').value = customBaseUrl || getAutoDetectedUrl();
+        }
+        if ($('input-cloud-sync-url') && document.activeElement !== $('input-cloud-sync-url')) {
+          $('input-cloud-sync-url').value = cloudSyncUrl || '';
+        }
+        if ($('input-gemini-key') && document.activeElement !== $('input-gemini-key')) {
+          $('input-gemini-key').value = geminiApiKey || '';
         }
 
-        const syncBadge = $('host-sync-badge');
-        if (syncBadge) {
-          if (cloudSyncUrl) {
-            syncBadge.className = 'badge badge-success';
-            syncBadge.textContent = 'SYNC: CLOUD LIVE';
-          } else {
-            syncBadge.className = 'badge badge-gray';
-            syncBadge.textContent = 'SYNC: LOCAL BROWSER';
-          }
+        if ($('host-sync-badge')) {
+          $('host-sync-badge').textContent = cloudSyncUrl ? 'SYNC: FIREBASE LIVE' : 'SYNC: LOCAL BROWSER';
+          $('host-sync-badge').className = 'badge ' + (cloudSyncUrl ? 'badge-success' : 'badge-gray');
         }
-
-        const aiBadge = $('host-ai-badge');
-        if (aiBadge) {
-          if (getActiveGeminiKey()) {
-            aiBadge.className = 'badge badge-success';
-            aiBadge.textContent = 'AI JUDGE: GEMINI LIVE';
-          } else {
-            aiBadge.className = 'badge badge-gray';
-            aiBadge.textContent = 'AI JUDGE: AUTO-ACCEPT';
-          }
-        }
-
-        const baseInput = $('input-host-base-url');
-        if (baseInput && document.activeElement !== baseInput) {
-          baseInput.value = customBaseUrl || getAutoDetectedUrl();
-        }
-
-        const cloudInput = $('input-cloud-sync-url');
-        if (cloudInput && document.activeElement !== cloudInput) {
-          cloudInput.value = cloudSyncUrl || '';
-        }
-
-        const geminiInput = $('input-gemini-key');
-        if (geminiInput && document.activeElement !== geminiInput) {
-          geminiInput.value = geminiApiKey || '';
+        if ($('host-ai-badge')) {
+          const hasKey = Boolean(getActiveGeminiKey());
+          $('host-ai-badge').textContent = hasKey ? 'AI JUDGE: GEMINI LIVE' : 'AI JUDGE: AUTO-ACCEPT';
+          $('host-ai-badge').className = 'badge ' + (hasKey ? 'badge-blue' : 'badge-gray');
         }
 
         const pLink = $('host-player-url');
+        const hLink = $('host-command-url');
         if (pLink) {
           pLink.textContent = playerUrl;
-          pLink.href = isPlaceholder ? '#set-hosted-url' : playerUrl;
+          pLink.href = sandboxed ? '#' : playerUrl;
         }
-
-        const hLink = $('host-command-url');
         if (hLink) {
           hLink.textContent = hostUrl;
-          hLink.href = isPlaceholder ? '#set-hosted-url' : hostUrl;
+          hLink.href = sandboxed ? '#' : hostUrl;
         }
 
-        if (lastBriefingQrUrl !== playerUrl) {
+        if (playerUrl !== lastBriefingQrUrl) {
           lastBriefingQrUrl = playerUrl;
           renderQrInto($('host-briefing-qr'), playerUrl, 152);
+          renderQrInto($('modal-briefing-qr-box'), playerUrl, 260);
+          if ($('modal-briefing-qr-url')) $('modal-briefing-qr-url').textContent = playerUrl;
         }
       }
 
       function renderHostQrKit() {
-        const editors = $('qrkit-venue-editors');
-        const cards = $('qrkit-cards-grid');
-        if (!editors || !cards) return;
+        const editorsEl = $('qrkit-venue-editors');
+        const cardsEl = $('qrkit-cards-grid');
+        if (!editorsEl || !cardsEl) return;
 
-        if (!editors.hasChildNodes()) {
-          ['A', 'B', 'C', 'D', 'E'].forEach((id) => {
-            const wrap = document.createElement('div');
-            wrap.className = 'form-group';
-            wrap.style.marginBottom = '0';
-            wrap.innerHTML =
-              '<label class="form-label">Station ' + id + ' Venue (Letter ' + STATIONS[id].letter + ')</label>' +
-              '<input type="text" class="input input-sm" data-venue-id="' + id + '" value="' + escapeHtml(venueNames[id] || STATIONS[id].defaultVenue) + '" />';
-            const inp = wrap.querySelector('input');
-            inp.addEventListener('input', () => {
-              venueNames[id] = inp.value;
-              saveVenues();
-              const labelEl = $('qr-venue-label-' + id);
-              if (labelEl) labelEl.textContent = inp.value || STATIONS[id].defaultVenue;
-            });
-            editors.appendChild(wrap);
+        editorsEl.innerHTML = '';
+        cardsEl.innerHTML = '';
+
+        ['A', 'B', 'C', 'D', 'E'].forEach((stId) => {
+          const stObj = STATIONS[stId];
+          const venueVal = venueNames[stId] || stObj.defaultVenue;
+
+          // Venue editor input
+          const edWrap = document.createElement('div');
+          edWrap.className = 'form-group';
+          edWrap.style.marginBottom = '0';
+          edWrap.innerHTML = '<label class="form-label">Station ' + stId + ' Venue (Card ' + stObj.cardCode + ')</label>';
+          const inp = document.createElement('input');
+          inp.type = 'text';
+          inp.className = 'input input-sm';
+          inp.value = venueVal;
+          inp.addEventListener('change', () => {
+            venueNames[stId] = inp.value.trim() || stObj.defaultVenue;
+            saveVenues();
+            renderHostQrKit();
           });
-        }
+          edWrap.appendChild(inp);
+          editorsEl.appendChild(edWrap);
 
-        cards.innerHTML = '';
-        ['A', 'B', 'C', 'D', 'E'].forEach((id) => {
-          const stationUrl = buildGameUrl({ s: id });
+          // Printable QR Card
+          const stationUrl = buildGameUrl({ s: stId });
           const card = document.createElement('div');
           card.className = 'qr-card';
           card.innerHTML =
-            '<span class="badge badge-navy">AI CLIENT SOFTWARE ENGINEERING LAB • WV</span>' +
-            '<h3>STATION ' + id + '</h3>' +
-            '<div id="qr-venue-label-' + id + '" class="text-sm font-bold" style="color: var(--hp-blue-dark);">' + escapeHtml(venueNames[id] || STATIONS[id].defaultVenue) + '</div>' +
-            '<div id="qr-box-station-' + id + '" class="qr-box"></div>' +
-            '<div class="badge badge-gray" style="font-size: 0.78rem;">CARD CODE: ' + escapeHtml(STATIONS[id].cardCode) + '</div>' +
-            '<div class="font-mono text-xs text-muted">SCAN IN APP TO REVEAL SEQUENCE LETTER</div>';
-          cards.appendChild(card);
-          renderQrInto($('qr-box-station-' + id), stationUrl, 224);
+            '<div class="badge badge-navy">AI CLIENT SWE LAB • WV</div>' +
+            '<div style="font-weight:800;font-size:1.1rem;color:var(--hp-navy);">STATION ' + stId + '</div>' +
+            '<div class="text-xs text-muted">' + escapeHtml(venueVal) + '</div>' +
+            '<div class="qr-box" id="qr-station-' + stId + '"></div>' +
+            '<div class="font-mono text-xs font-bold" style="color:var(--hp-blue-dark);">CARD CODE: ' + stObj.cardCode + '</div>' +
+            '<div class="text-xs text-muted">Scan in Step 1 to reveal your sequence letter</div>';
+          cardsEl.appendChild(card);
+
+          const qrTarget = card.querySelector('#qr-station-' + stId);
+          renderQrInto(qrTarget, stationUrl, 224);
         });
       }
 
       function renderHostView() {
-        const totalPlayers = teams.reduce((sum, t) => sum + t.members.length, 0);
+        const started = gameState.gameStatus === 'STARTED';
+        const totalPlayers = teams.reduce((acc, t) => acc + (t.members ? t.members.length : 0), 0);
+
         if ($('host-launch-teams')) $('host-launch-teams').textContent = String(teams.length);
         if ($('host-launch-players')) $('host-launch-players').textContent = String(totalPlayers);
-        if ($('host-team-count')) $('host-team-count').textContent = teams.length + ' Teams';
+        if ($('host-team-count')) $('host-team-count').textContent = teams.length + (teams.length === 1 ? ' Team' : ' Teams');
 
         const statusBadge = $('host-hunt-status-badge');
         const liveClock = $('host-live-clock');
         const startBtn = $('btn-start-hunt');
         const goPlayerBtn = $('btn-host-go-player');
-        const returnBtn = $('btn-return-lobby');
+        const resetHuntBtn = $('btn-return-lobby');
 
-        if (gameState.gameStatus === 'STARTED') {
+        if (started) {
           if (statusBadge) { statusBadge.className = 'badge badge-success'; statusBadge.textContent = 'HUNT IN PROGRESS'; }
-          if (liveClock) {
-            liveClock.classList.remove('hidden');
-            liveClock.textContent = formatDuration(Date.now() - (gameState.startedAt || Date.now()));
-          }
+          if (liveClock) liveClock.classList.remove('hidden');
           if (startBtn) startBtn.classList.add('hidden');
           if (goPlayerBtn) goPlayerBtn.classList.remove('hidden');
-          if (returnBtn) returnBtn.classList.remove('hidden');
+          if (resetHuntBtn) resetHuntBtn.classList.remove('hidden');
         } else {
           if (statusBadge) { statusBadge.className = 'badge badge-warning'; statusBadge.textContent = 'WAITING IN LOBBY'; }
           if (liveClock) liveClock.classList.add('hidden');
-          if (startBtn) {
-            startBtn.classList.remove('hidden');
-            startBtn.disabled = false;
-          }
+          if (startBtn) startBtn.classList.remove('hidden');
           if (goPlayerBtn) goPlayerBtn.classList.add('hidden');
-          if (returnBtn) returnBtn.classList.add('hidden');
+          if (resetHuntBtn) resetHuntBtn.classList.add('hidden');
         }
 
         renderHostShareLinks();
 
+        // Leaderboard Table
         const tbody = $('host-leaderboard-body');
         if (tbody) {
           if (!teams.length) {
-            tbody.innerHTML = '<tr><td colspan="6" class="text-muted" style="text-align: center; padding: 24px;">No teams registered yet. Share the Player Join Link or click "Seed Demo Teams".</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="6" class="text-muted" style="text-align:center;padding:24px;">No teams registered yet. Share the Briefing Join QR above!</td></tr>';
           } else {
             const sorted = teams.slice().sort((a, b) => {
-              if (a.finishedAt && !b.finishedAt) return -1;
-              if (!a.finishedAt && b.finishedAt) return 1;
-              if (a.finishedAt && b.finishedAt) return (a.finishedAt - getTeamStartTime(a)) - (b.finishedAt - getTeamStartTime(b));
+              if (a.finishedAt && b.finishedAt) {
+                return (a.finishedAt - getTeamStartTime(a)) - (b.finishedAt - getTeamStartTime(b));
+              }
+              if (a.finishedAt) return -1;
+              if (b.finishedAt) return 1;
               if (b.currentStopIndex !== a.currentStopIndex) return b.currentStopIndex - a.currentStopIndex;
-              return a.createdAt - b.createdAt;
+              return (b.qrVerifiedForStop === b.currentStopIndex ? 1 : 0) - (a.qrVerifiedForStop === a.currentStopIndex ? 1 : 0);
             });
 
-            tbody.innerHTML = sorted.map((t, idx) => {
-              const elapsed = gameState.gameStatus === 'STARTED'
-                ? formatDuration((t.finishedAt || Date.now()) - getTeamStartTime(t))
-                : '00:00';
-              const qrBadge = (!t.finishedAt && t.currentStopIndex < 5 && t.qrVerifiedForStop === t.currentStopIndex)
-                ? ' <span class="badge badge-success">QR ✓</span>'
-                : '';
-              let statusHtml = '<span class="badge badge-gray">LOBBY</span>';
-              if (t.finishedAt) statusHtml = '<span class="badge badge-success">🏆 WINNER / DONE</span>';
-              else if (gameState.gameStatus === 'STARTED') {
-                statusHtml = t.currentStopIndex >= 5
-                  ? '<span class="badge badge-warning">UNSCRAMBLING</span>'
-                  : '<span class="badge badge-blue">STOP ' + (t.currentStopIndex + 1) + '/5</span>';
+            tbody.innerHTML = '';
+            sorted.forEach((team, idx) => {
+              const routeObj = ROUTES.find((r) => r.id === team.routeId) || ROUTES[0];
+              const elapsedMs = team.finishedAt
+                ? (team.finishedAt - getTeamStartTime(team))
+                : (started ? (Date.now() - getTeamStartTime(team)) : 0);
+
+              let statusHtml = '<span class="badge badge-gray">In Lobby</span>';
+              if (team.finishedAt) {
+                statusHtml = '<span class="badge badge-success">WINNER • QRCODE</span>';
+              } else if (started) {
+                if (team.currentStopIndex >= 5) {
+                  statusHtml = '<span class="badge badge-warning">Unscrambling</span>';
+                } else {
+                  const qrTag = team.qrVerifiedForStop === team.currentStopIndex ? ' • QR ✓' : '';
+                  statusHtml = '<span class="badge badge-blue">Stop ' + (team.currentStopIndex + 1) + '/5' + qrTag + '</span>';
+                }
               }
-              return (
-                '<tr>' +
-                  '<td class="font-mono font-bold">' + (idx + 1) + '</td>' +
-                  '<td><div class="font-bold" style="color: var(--hp-navy);">' + escapeHtml(t.name) + '</div><div class="text-xs text-muted">' + escapeHtml(t.members.join(', ')) + '</div></td>' +
-                  '<td class="font-mono text-xs">' + escapeHtml(t.routeOrder.join(' → ')) + '</td>' +
-                  '<td class="font-mono text-xs">' + t.currentStopIndex + '/5 Stops' + qrBadge + '</td>' +
-                  '<td class="font-mono font-bold">' + elapsed + '</td>' +
-                  '<td>' + statusHtml + '</td>' +
-                '</tr>'
-              );
-            }).join('');
+
+              const tr = document.createElement('tr');
+              tr.innerHTML =
+                '<td class="font-mono font-bold">' + (idx + 1) + '</td>' +
+                '<td><div class="font-bold" style="color:var(--hp-navy);">' + escapeHtml(team.name) + '</div>' +
+                '<div class="text-xs text-muted">' + escapeHtml(team.members.join(', ')) + '</div></td>' +
+                '<td class="font-mono text-xs">' + escapeHtml(routeObj.id + ' (' + routeObj.order.join('→') + ')') + '</td>' +
+                '<td class="font-mono text-xs">' + team.currentStopIndex + ' / 5 (' + escapeHtml(team.letters.join('')) + ')</td>' +
+                '<td class="font-mono">' + (started || team.finishedAt ? formatDuration(elapsedMs) : '00:00') + '</td>' +
+                '<td>' + statusHtml + '</td>';
+              tbody.appendChild(tr);
+            });
           }
         }
 
-        const allPhotos = [];
-        const seenKeys = {};
-        cloudPhotosCache.forEach((p) => {
-          const key = (p.teamId || p.teamName) + '_' + p.stationId;
-          seenKeys[key] = true;
-          allPhotos.push(p);
-        });
-        teams.forEach((t) => {
-          t.photos.forEach((p) => {
-            if (!p.dataUrl) return;
-            const key = t.id + '_' + p.stationId;
-            if (seenKeys[key]) return;
-            seenKeys[key] = true;
-            allPhotos.push({ teamId: t.id, teamName: t.name, stationId: p.stationId, letter: p.letter, dataUrl: p.dataUrl, comment: p.comment, timestamp: p.timestamp });
+        // Proof Photo Gallery (Merge local team photos + cloudPhotosCache)
+        const galleryGrid = $('host-gallery-grid');
+        if (galleryGrid) {
+          const photoMap = {};
+          teams.forEach((t) => {
+            (t.photos || []).forEach((p) => {
+              if (p && p.dataUrl) {
+                photoMap[t.id + '_' + p.stationId] = {
+                  teamName: t.name,
+                  stationId: p.stationId,
+                  letter: p.letter,
+                  dataUrl: p.dataUrl,
+                  comment: p.comment || '',
+                  timestamp: p.timestamp || 0
+                };
+              }
+            });
           });
-        });
-        allPhotos.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+          cloudPhotosCache.forEach((p) => {
+            if (p && p.dataUrl) {
+              photoMap[p.teamId + '_' + p.stationId] = p;
+            }
+          });
 
-        if ($('host-photo-count')) $('host-photo-count').textContent = allPhotos.length + ' Photos';
-        const gallery = $('host-gallery-grid');
-        if (gallery) {
+          const allPhotos = Object.keys(photoMap).map((k) => photoMap[k]).sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+          if ($('host-photo-count')) $('host-photo-count').textContent = allPhotos.length + (allPhotos.length === 1 ? ' Photo' : ' Photos');
+
           if (!allPhotos.length) {
-            gallery.innerHTML = '<div class="info-box text-xs text-muted" style="grid-column: 1 / -1;">No verified human-shape proof photos loaded yet. Click "↻ Load Cloud Photos" to fetch from Firebase.</div>';
+            galleryGrid.innerHTML = '<div class="info-box text-xs text-muted" style="grid-column:1/-1;">No human-shape proof photos yet. Click "↻ Load Cloud Photos" to fetch from Firebase.</div>';
           } else {
-            gallery.innerHTML = allPhotos.map((p) =>
-              '<div class="photo-card">' +
-                '<img src="' + p.dataUrl + '" alt="Letter ' + escapeHtml(p.letter) + '" />' +
-                '<div style="padding: 10px;">' +
-                  '<div class="flex-between"><strong class="text-sm">' + escapeHtml(p.teamName) + '</strong><span class="badge badge-blue">LETTER ' + escapeHtml(p.letter) + '</span></div>' +
-                  '<div class="text-xs text-muted" style="margin-top: 4px;">Station ' + escapeHtml(p.stationId) + ' • ' + escapeHtml(p.comment || '') + '</div>' +
-                '</div>' +
-              '</div>'
-            ).join('');
+            galleryGrid.innerHTML = '';
+            allPhotos.forEach((p) => {
+              const card = document.createElement('div');
+              card.className = 'photo-card';
+              card.innerHTML =
+                '<img src="' + p.dataUrl + '" alt="Proof Letter ' + escapeHtml(p.letter) + '" />' +
+                '<div style="padding:10px;">' +
+                  '<div class="flex-between" style="margin-bottom:4px;">' +
+                    '<strong class="text-xs" style="color:var(--hp-navy);">' + escapeHtml(p.teamName) + '</strong>' +
+                    '<span class="badge badge-blue">Letter ' + escapeHtml(p.letter) + ' (St ' + escapeHtml(p.stationId) + ')</span>' +
+                  '</div>' +
+                  '<div class="text-xs text-muted">' + escapeHtml(p.comment) + '</div>' +
+                '</div>';
+              galleryGrid.appendChild(card);
+            });
           }
         }
       }
 
       function renderAll(force) {
-        const snapshot = JSON.stringify({ teams, gameState, activeTeamId, currentMode, customBaseUrl, cloudSyncUrl, geminiApiKey });
         if (currentMode === 'host') {
-          if (force || snapshot !== lastRenderedHostSnapshot) {
-            lastRenderedHostSnapshot = snapshot;
+          const snap = JSON.stringify({ teams, gameState, cloudSyncUrl, customBaseUrl, geminiApiKey, photosCount: cloudPhotosCache.length });
+          if (force || snap !== lastRenderedHostSnapshot) {
+            lastRenderedHostSnapshot = snap;
             renderHostView();
           }
         } else {
-          if (force || snapshot !== lastRenderedPlayerSnapshot) {
-            lastRenderedPlayerSnapshot = snapshot;
+          const team = getActiveTeam();
+          const snap = JSON.stringify({ activeTeamId, team, gameState, currentRegTab, teamsLen: teams.length, demo: isDemoEnabled() });
+          if (force || snap !== lastRenderedPlayerSnapshot) {
+            lastRenderedPlayerSnapshot = snap;
             renderPlayerView();
           }
         }
       }
 
-      // -------------------- 11. HOST ACTIONS --------------------
-      function seedDemoTeams() {
-        const now = Date.now();
-        const demos = [
-          { name: 'LaserJet Legends', members: ['Aarav', 'Maya', 'Dev'] },
-          { name: 'Toner Titans', members: ['Priya', 'Liam', 'Sofia', 'Noah'] },
-          { name: 'Spooler Squad', members: ['Rohan', 'Elena'] }
-        ];
-        let added = 0;
-        demos.forEach((d) => {
-          if (teams.some((t) => t.name.toLowerCase() === d.name.toLowerCase())) return;
-          const r = pickNextAutoRoute();
-          teams.push(normalizeTeam({
-            id: 'demo_' + now + '_' + Math.random().toString(36).slice(2, 6),
-            name: d.name,
-            members: d.members,
-            routeId: r.id,
-            routeOrder: r.order.slice(),
-            currentStopIndex: 0,
-            qrVerifiedForStop: -1,
-            letters: ['D'],
-            photos: [],
-            startedAt: gameState.gameStatus === 'STARTED' ? (gameState.startedAt || now) : null,
-            createdAt: now
-          }));
-          added++;
-        });
-        saveTeams();
-        showToast(added ? 'Seeded ' + added + ' demo teams!' : 'Demo teams already exist.', 'info');
-        renderAll(true);
+      function tickTimers() {
+        if (gameState.gameStatus === 'STARTED' && gameState.startedAt) {
+          if ($('host-live-clock')) {
+            $('host-live-clock').textContent = formatDuration(Date.now() - gameState.startedAt);
+          }
+        }
+        const team = getActiveTeam();
+        if (team && gameState.gameStatus === 'STARTED' && $('hub-timer')) {
+          const elapsed = team.finishedAt
+            ? (team.finishedAt - getTeamStartTime(team))
+            : (Date.now() - getTeamStartTime(team));
+          $('hub-timer').textContent = formatDuration(elapsed);
+        }
+      }
+
+      // -------------------- 11. HOST DIAGNOSTICS & RESET --------------------
+      async function runPreFlightDiagnostics() {
+        const out = $('host-diagnostics-output');
+        if (!out) return;
+        out.classList.remove('hidden');
+        out.innerHTML = 'Running diagnostics...';
+
+        const lines = [];
+        const add = (ok, label, detail) => {
+          const icon = ok === true ? '✅ PASS' : (ok === 'warn' ? '⚠️ WARN' : '❌ FAIL');
+          lines.push('<div><strong>' + icon + '</strong> [' + escapeHtml(label) + '] ' + escapeHtml(detail) + '</div>');
+        };
+
+        // 1. UI & Critical DOM Elements
+        const requiredIds = ['player-register', 'player-lobby', 'player-hub', 'input-qr-photo', 'input-human-photo', 'live-qr-video', 'host-leaderboard-body'];
+        const missingIds = requiredIds.filter((id) => !$(id));
+        add(missingIds.length === 0, 'UI DOM Integrity', missingIds.length === 0 ? 'All critical Player & Host elements mounted' : 'Missing: ' + missingIds.join(', '));
+
+        // 2. OS & Secure Context
+        const secure = window.isSecureContext || window.location.hostname === 'localhost';
+        add(secure ? true : 'warn', 'OS & HTTPS Context', 'OS=' + deviceOS + ', SecureContext=' + secure);
+
+        // 3. Camera API
+        const hasCam = !!(navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function');
+        add(hasCam ? true : 'warn', 'Camera API (Android/iOS)', hasCam ? 'getUserMedia available' : 'Not available (file picker + Card Code active)');
+
+        // 4. QR Decoders (BarcodeDetector + jsQR)
+        const hasJsQr = typeof window.jsQR === 'function';
+        const hasNativeQr = typeof window.BarcodeDetector === 'function';
+        add(hasJsQr || hasNativeQr, 'QR Code Decoders', 'jsQR=' + (hasJsQr ? 'loaded (iOS/Android/Firefox)' : 'missing') + ', BarcodeDetector=' + (hasNativeQr ? 'available' : 'not supported (using jsQR)'));
+
+        // 4b. HEIC / HEIF Photo Converter
+        const hasHeic = typeof window.heic2any === 'function';
+        add(hasHeic ? true : 'warn', 'HEIC Photo Support', hasHeic ? 'heic2any loaded (HEIC/HEIF → JPEG ready)' : 'heic2any CDN not loaded (relying on native Safari decode)');
+
+        // 5. Card Code & URL Parser Unit Check
+        const parseOk = parseStationFromText('PRN-49') === 'A' && parseStationFromText('https://example.com/?s=c') === 'C' && parseStationFromText('SPL-17') === 'E';
+        add(parseOk, 'Station Parser', parseOk ? 'URL (?s=A–E) & Card Codes (PRN-49..SPL-17) verified' : 'Parser mismatch');
+
+        // 6. Firebase RTDB Connectivity
+        if (cloudSyncUrl) {
+          try {
+            const res = await fetch(cloudSyncUrl + '/hp_wv_hunt/gameState.json', { cache: 'no-store' });
+            add(res.ok, 'Firebase RTDB', res.ok ? 'Connected (' + cloudSyncUrl + ')' : 'HTTP ' + res.status + ' (check Rules)');
+          } catch (e) {
+            add(false, 'Firebase RTDB', 'Network error reaching ' + cloudSyncUrl);
+          }
+        } else {
+          add('warn', 'Firebase RTDB', 'Not configured (Local Browser sync only)');
+        }
+
+        // 7. Gemini API Key Live Ping
+        const key = getActiveGeminiKey();
+        if (key) {
+          const res = await callGeminiApi(key, [{ text: 'Reply with ONLY the word READY.' }], false);
+          if (res.ok) {
+            add(true, 'Gemini API Key', 'Live response via ' + res.model + ' ("' + String(res.text || '').trim().slice(0, 24) + '")');
+          } else {
+            add(isQuotaError(res) ? 'warn' : false, 'Gemini API Key', res.message + (isQuotaError(res) ? ' (Manual Verification fallback will activate)' : ''));
+          }
+        } else {
+          add('warn', 'Gemini API Key', 'Blank (Auto-Accept mode active)');
+        }
+
+        out.innerHTML = lines.join('');
       }
 
       async function resetAllGameData() {
         teams = [];
-        cloudPhotosCache = [];
         activeTeamId = null;
+        cloudPhotosCache = [];
         gameState = { gameStatus: 'LOBBY', startedAt: null, resetAt: Date.now() };
+        clearTransientStationUI();
+
         safeSet(STORAGE_KEY_TEAMS, teams);
         safeSet(STORAGE_KEY_ACTIVE, null);
         safeSet(STORAGE_KEY_STATE, gameState);
-        clearTransientStationUI();
-        renderAll(true);
 
         if (cloudSyncUrl) {
-          // Atomically wipe teams, photos, and reset gameState in Firebase RTDB
           const res = await pushCloudPath('', {
             teams: null,
             photos: null,
-            gameState: gameState,
-            venues: venueNames
+            gameState: gameState
           }, 'PATCH');
-
-          if (res && res.ok) {
-            showToast('Game, photos & Firebase DB reset to Waiting Lobby!', 'success');
+          if (!res.ok) {
+            showToast('Local data reset, but Firebase rejected write (HTTP ' + res.status + '). Check DB Rules.', 'error');
           } else {
-            showToast('Reset locally, but Firebase DB write failed (HTTP ' + (res ? res.status : 0) + '). Check Firebase Rules.', 'error');
+            showToast('All local & Firebase hunt data reset to Waiting Lobby!', 'success');
           }
         } else {
-          showToast('Game reset to Waiting Lobby.', 'info');
+          showToast('All hunt data reset to Waiting Lobby!', 'success');
         }
+
+        if ($('modal-reset')) $('modal-reset').classList.add('hidden');
+        renderAll(true);
       }
 
-      // -------------------- 12. EVENT BINDING --------------------
+      function seedDemoTeams() {
+        const samples = [
+          { name: 'Toner Titans', members: ['Maya', 'Liam', 'Priya'] },
+          { name: 'Duplex Ninjas', members: ['Arjun', 'Chloe', 'Devon', 'Sam'] },
+          { name: 'Cyan Squad', members: ['Elena', 'Noah'] }
+        ];
+        samples.forEach((s) => {
+          if (!teams.some((t) => t.name.toLowerCase() === s.name.toLowerCase())) {
+            const route = pickNextAutoRoute();
+            const newTeam = normalizeTeam({
+              id: 'team_demo_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+              name: s.name,
+              members: s.members,
+              routeId: route.id,
+              routeOrder: route.order.slice(),
+              startedAt: gameState.gameStatus === 'STARTED' ? (gameState.startedAt || Date.now()) : null
+            });
+            teams.push(newTeam);
+            saveTeams(newTeam);
+          }
+        });
+        showToast('Demo teams added!', 'success');
+        renderAll(true);
+      }
+
+      // -------------------- 12. EVENT BINDINGS --------------------
       function bindEvents() {
+        // Registration tabs
         if ($('reg-tab-create')) {
           $('reg-tab-create').addEventListener('click', () => {
             currentRegTab = 'create';
@@ -4196,9 +4143,10 @@
         if ($('btn-add-member-slot')) {
           $('btn-add-member-slot').addEventListener('click', () => {
             syncCreateDraftFromDom();
-            if (createRosterDraft.length >= MAX_PLAYERS) return;
-            createRosterDraft.push('');
-            renderCreateRosterInputs(createRosterDraft.length - 1);
+            if (createRosterDraft.length < MAX_PLAYERS) {
+              createRosterDraft.push('');
+              renderCreateRosterInputs(createRosterDraft.length - 1);
+            }
           });
         }
 
@@ -4210,45 +4158,56 @@
           activeTeamId = null;
           safeSet(STORAGE_KEY_ACTIVE, null);
           clearTransientStationUI();
-          showToast('Left team. Register or join a team.', 'info');
+          showToast('Switched out of team.', 'info');
           renderAll(true);
         };
         if ($('btn-switch-team')) $('btn-switch-team').addEventListener('click', leaveTeam);
         if ($('btn-hub-switch-team')) $('btn-hub-switch-team').addEventListener('click', leaveTeam);
 
-        if ($('input-qr-photo')) $('input-qr-photo').addEventListener('change', handleQrPhotoUpload);
+        // Step 1: QR Camera Scanner, Photo Upload & Card Code Backup
         if ($('btn-open-live-qr')) $('btn-open-live-qr').addEventListener('click', startLiveQrScanner);
-        if ($('btn-snap-live-qr')) $('btn-snap-live-qr').addEventListener('click', () => scanVideoFrameForQr(true));
         if ($('btn-close-live-qr')) $('btn-close-live-qr').addEventListener('click', stopLiveQrScanner);
+        if ($('btn-snap-live-qr')) $('btn-snap-live-qr').addEventListener('click', () => scanLiveVideoFrame(true));
         if ($('btn-torch-live-qr')) $('btn-torch-live-qr').addEventListener('click', toggleLiveQrTorch);
+        if ($('input-qr-photo')) $('input-qr-photo').addEventListener('change', handleQrPhotoUpload);
+
         if ($('form-station-card-code')) {
           $('form-station-card-code').addEventListener('submit', (e) => {
             e.preventDefault();
             const inp = $('input-station-card-code');
-            const raw = inp ? inp.value.trim() : '';
-            if (!raw) return;
-            const stId = extractStationIdFromText(raw);
+            const code = inp ? inp.value.trim().toUpperCase() : '';
+            const st = parseStationFromText(code);
+            if (!st) {
+              if ($('step1-error-box')) {
+                $('step1-error-box').textContent = 'Invalid Station Card Code. Check the 6-character code printed under the QR (e.g., PRN-49).';
+                $('step1-error-box').classList.remove('hidden');
+              }
+              return;
+            }
             if (inp) inp.value = '';
-            processStep1StationResult(stId);
+            processDetectedStation(st);
           });
         }
+
+        // Step 2: Human Shape Photo Upload & Override / Manual Verification
         if ($('input-human-photo')) $('input-human-photo').addEventListener('change', handleHumanPhotoUpload);
         if ($('btn-step2-override')) {
           $('btn-step2-override').addEventListener('click', () => {
             if (!pendingHumanPhotoDataUrl) return;
             const isManual = $('btn-step2-override').dataset.manualVerify === '1';
-            acceptStep2HumanProof(
-              pendingHumanPhotoDataUrl,
-              isManual ? 'Submitted for Manual Verification (AI Quota Reached)' : 'Accepted via Host / Test Override'
-            );
+            const note = isManual
+              ? 'Submitted for Manual Verification (AI Quota Reached)'
+              : 'Accepted via Host / Test Override';
+            completeCurrentStopWithPhoto(pendingHumanPhotoDataUrl, note);
           });
         }
 
+        // Demo Simulator (Host Preview / ?demo=1 only)
         if ($('btn-sim-qr-correct')) {
           $('btn-sim-qr-correct').addEventListener('click', () => {
             const team = getActiveTeam();
             if (!team || team.currentStopIndex >= 5) return;
-            processStep1StationResult(team.routeOrder[team.currentStopIndex]);
+            processDetectedStation(team.routeOrder[team.currentStopIndex]);
           });
         }
         if ($('btn-sim-qr-wrong')) {
@@ -4256,8 +4215,8 @@
             const team = getActiveTeam();
             if (!team || team.currentStopIndex >= 5) return;
             const expected = team.routeOrder[team.currentStopIndex];
-            const wrong = ['A', 'B', 'C', 'D', 'E'].find((id) => id !== expected);
-            processStep1StationResult(wrong);
+            const wrong = ['A', 'B', 'C', 'D', 'E'].find((id) => id !== expected) || 'A';
+            processDetectedStation(wrong);
           });
         }
         if ($('btn-sim-human-pass')) {
@@ -4265,36 +4224,62 @@
             const team = getActiveTeam();
             if (!team || team.currentStopIndex >= 5) return;
             if (team.qrVerifiedForStop !== team.currentStopIndex) {
-              showToast('Complete Step 1 (Station QR Photo) first!', 'error');
+              showToast('Complete Step 1 (Station QR) first!', 'error');
               return;
             }
-            const st = STATIONS[team.routeOrder[team.currentStopIndex]];
-            const demoImg = createDemoProofImage(st.letter, team.name);
-            acceptStep2HumanProof(demoImg, 'Demo HP LaserJet AI: Clean "' + st.letter + '" formation!');
+            const stObj = STATIONS[team.routeOrder[team.currentStopIndex]];
+            const canvas = document.createElement('canvas');
+            canvas.width = 320;
+            canvas.height = 220;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#002B49';
+            ctx.fillRect(0, 0, 320, 220);
+            ctx.fillStyle = '#0096D6';
+            ctx.font = 'bold 120px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(stObj.letter, 160, 110);
+            completeCurrentStopWithPhoto(canvas.toDataURL('image/jpeg', 0.7), 'Simulated human-shape proof (' + stObj.letter + ')');
           });
         }
 
+        // Unscramble
         if ($('btn-unscramble-clear')) {
           $('btn-unscramble-clear').addEventListener('click', () => {
             unscrambleSelection = [];
             if ($('unscramble-error')) $('unscramble-error').classList.add('hidden');
             const team = getActiveTeam();
-            if (team) renderUnscramble(team);
+            if (team) renderUnscrambleBoard(team);
           });
         }
         if ($('btn-unscramble-submit')) {
-          $('btn-unscramble-submit').addEventListener('click', handleUnscrambleSubmit);
+          $('btn-unscramble-submit').addEventListener('click', () => {
+            const team = getActiveTeam();
+            if (!team) return;
+            const word = unscrambleSelection.map((i) => team.letters[i]).join('').toUpperCase();
+            if (word.length < 6) {
+              if ($('unscramble-error')) {
+                $('unscramble-error').textContent = 'Tap all 6 letter tiles to form the final word.';
+                $('unscramble-error').classList.remove('hidden');
+              }
+              return;
+            }
+            if (word !== FINAL_WORD) {
+              if ($('unscramble-error')) {
+                $('unscramble-error').textContent = '"' + word + '" is not right — think about what you scanned at every stop!';
+                $('unscramble-error').classList.remove('hidden');
+              }
+              return;
+            }
+            team.finishedAt = Date.now();
+            saveTeams(team);
+            showToast('🎉 QRCODE SOLVED! Print Job Complete!', 'success');
+            renderAll(true);
+          });
         }
 
-        if ($('btn-footer-host-lock')) {
-          $('btn-footer-host-lock').addEventListener('click', requestHostAccess);
-        }
-        if ($('btn-host-preview-player')) {
-          $('btn-host-preview-player').addEventListener('click', () => switchMode('player'));
-        }
-        if ($('btn-host-go-player')) {
-          $('btn-host-go-player').addEventListener('click', () => switchMode('player'));
-        }
+        // Host PIN & Mode Switching
+        if ($('btn-footer-host-lock')) $('btn-footer-host-lock').addEventListener('click', requestHostAccess);
         if ($('btn-close-pin-modal')) {
           $('btn-close-pin-modal').addEventListener('click', () => {
             if ($('modal-host-pin')) $('modal-host-pin').classList.add('hidden');
@@ -4303,29 +4288,39 @@
         if ($('host-pin-form')) {
           $('host-pin-form').addEventListener('submit', (e) => {
             e.preventDefault();
-            const entered = ($('input-host-pin') ? $('input-host-pin').value : '').trim();
-            if (entered === HOST_PIN) {
+            const val = ($('input-host-pin') ? $('input-host-pin').value : '').trim();
+            if (val === HOST_PIN) {
               safeSessionSet(SESSION_KEY_HOST, '1');
               if ($('modal-host-pin')) $('modal-host-pin').classList.add('hidden');
               switchMode('host');
-              showToast('Host Command Center unlocked.', 'success');
+              showToast('Host Command Center unlocked!', 'success');
             } else {
               if ($('host-pin-error')) $('host-pin-error').classList.remove('hidden');
             }
           });
         }
+        if ($('btn-host-preview-player')) {
+          $('btn-host-preview-player').addEventListener('click', () => switchMode('player'));
+        }
+        if ($('btn-host-go-player')) {
+          $('btn-host-go-player').addEventListener('click', () => switchMode('player'));
+        }
 
+        // Host Start Hunt (race-free: only updates gameState)
         if ($('btn-start-hunt')) {
-          $('btn-start-hunt').addEventListener('click', () => {
-            const now = Date.now();
-            gameState = { gameStatus: 'STARTED', startedAt: now };
-            // Only update gameState (never overwrite /teams) so newly registered teams are never lost
-            saveGameState();
-            showToast('🚀 Treasure Hunt STARTED! All lobbied teams are now live.', 'success');
+          $('btn-start-hunt').addEventListener('click', async () => {
+            gameState = { gameStatus: 'STARTED', startedAt: Date.now() };
+            const res = await saveGameState();
+            if (res && !res.ok && !res.skipped) {
+              showToast('Started locally, but Firebase write failed (HTTP ' + res.status + ').', 'error');
+            } else {
+              showToast('🚀 Treasure Hunt STARTED for all teams!', 'success');
+            }
             renderAll(true);
           });
         }
 
+        // Host Reset Controls
         const openResetModal = () => {
           if ($('modal-reset')) $('modal-reset').classList.remove('hidden');
         };
@@ -4336,22 +4331,23 @@
         if ($('btn-reset-game')) $('btn-reset-game').addEventListener('click', openResetModal);
         if ($('btn-cancel-reset')) $('btn-cancel-reset').addEventListener('click', closeResetModal);
         if ($('btn-cancel-reset-2')) $('btn-cancel-reset-2').addEventListener('click', closeResetModal);
-        if ($('btn-confirm-reset')) {
-          $('btn-confirm-reset').addEventListener('click', () => {
-            closeResetModal();
-            resetAllGameData();
-          });
-        }
+        if ($('btn-confirm-reset')) $('btn-confirm-reset').addEventListener('click', resetAllGameData);
+        if ($('btn-seed-demo')) $('btn-seed-demo').addEventListener('click', seedDemoTeams);
 
+        // Host Shareable Links, Cloud URL & Gemini Key Controls
         if ($('btn-save-base-url')) {
           $('btn-save-base-url').addEventListener('click', () => {
-            const val = ($('input-host-base-url') ? $('input-host-base-url').value : '').trim();
-            customBaseUrl = val;
+            const raw = ($('input-host-base-url') ? $('input-host-base-url').value : '').trim();
+            if (raw && !/^https?:\/\//i.test(raw)) {
+              showToast('Please enter a valid URL starting with https:// or http://', 'error');
+              return;
+            }
+            customBaseUrl = raw;
             safeSet(STORAGE_KEY_BASE_URL, customBaseUrl);
             lastBriefingQrUrl = '';
             renderHostShareLinks();
             if (currentHostTab === 'qrkit') renderHostQrKit();
-            showToast('Hosted Base URL updated!', 'success');
+            showToast('Base URL updated for all links & QR codes!', 'success');
           });
         }
         if ($('btn-reset-base-url')) {
@@ -4366,24 +4362,19 @@
         }
         if ($('btn-save-cloud-url')) {
           $('btn-save-cloud-url').addEventListener('click', async () => {
-            const raw = $('input-cloud-sync-url') ? $('input-cloud-sync-url').value : '';
-            const normalized = normalizeCloudUrl(raw);
-            if (!normalized) {
-              showToast('Enter a valid https:// Firebase Realtime Database URL.', 'error');
+            const raw = ($('input-cloud-sync-url') ? $('input-cloud-sync-url').value : '').trim();
+            const norm = normalizeCloudUrl(raw);
+            if (!norm) {
+              showToast('Please enter a valid Firebase Realtime Database URL.', 'error');
               return;
             }
-            cloudSyncUrl = normalized;
+            cloudSyncUrl = norm;
             safeSet(STORAGE_KEY_CLOUD_URL, cloudSyncUrl);
             lastBriefingQrUrl = '';
-            const res = await saveGameState();
-            await saveTeams();
             renderHostShareLinks();
             if (currentHostTab === 'qrkit') renderHostQrKit();
-            if (res && res.ok) {
-              showToast('Firebase Realtime DB connected & verified!', 'success');
-            } else {
-              showToast('Connected URL saved, but Firebase write failed (HTTP ' + (res ? res.status : 0) + '). Check DB Rules.', 'error');
-            }
+            showToast('Connected to Firebase RTDB! Syncing...', 'success');
+            await pullCloudState(true);
           });
         }
         if ($('btn-clear-cloud-url')) {
@@ -4394,63 +4385,50 @@
             lastBriefingQrUrl = '';
             renderHostShareLinks();
             if (currentHostTab === 'qrkit') renderHostQrKit();
-            showToast('Switched back to Local Browser sync.', 'info');
+            showToast('Disconnected Firebase sync (Local Browser mode).', 'info');
           });
         }
-
         if ($('btn-save-gemini-key')) {
           $('btn-save-gemini-key').addEventListener('click', async () => {
-            const val = ($('input-gemini-key') ? $('input-gemini-key').value : '').trim();
-            geminiApiKey = val;
+            geminiApiKey = ($('input-gemini-key') ? $('input-gemini-key').value : '').trim();
             safeSet(STORAGE_KEY_GEMINI_KEY, geminiApiKey);
             await saveCloudConfig();
             renderHostShareLinks();
-            showToast(geminiApiKey ? 'Gemini AI Vision Judge enabled!' : 'Gemini key cleared (Auto-Accept active).', 'success');
+            showToast(geminiApiKey ? 'Gemini AI Vision Judge key saved!' : 'Switched to Auto-Accept mode.', 'success');
           });
         }
         if ($('btn-test-gemini-key')) {
-          $('btn-test-gemini-key').addEventListener('click', testGeminiApiKey);
-        }
-        if ($('btn-run-diagnostics')) {
-          $('btn-run-diagnostics').addEventListener('click', runCompatibilityDiagnostics);
+          $('btn-test-gemini-key').addEventListener('click', async () => {
+            const statusEl = $('gemini-key-test-status');
+            const key = ($('input-gemini-key') ? $('input-gemini-key').value : '').trim() || getActiveGeminiKey();
+            if (!key) {
+              if (statusEl) statusEl.textContent = '⚠️ Paste a Gemini API key first to test it.';
+              return;
+            }
+            if (statusEl) statusEl.textContent = 'Testing Gemini API key against ' + GEMINI_MODELS[0] + '...';
+            const res = await callGeminiApi(key, [{ text: 'Reply with ONLY the word OK.' }], false);
+            if (res.ok) {
+              if (statusEl) statusEl.textContent = '✅ Key valid! Live response from ' + res.model + '.';
+              showToast('Gemini API key works!', 'success');
+            } else {
+              if (statusEl) statusEl.textContent = '❌ Test failed: ' + res.message;
+              showToast('Gemini key test failed.', 'error');
+            }
+          });
         }
         if ($('btn-clear-gemini-key')) {
           $('btn-clear-gemini-key').addEventListener('click', async () => {
             geminiApiKey = '';
-            safeSet(STORAGE_KEY_GEMINI_KEY, '');
             if ($('input-gemini-key')) $('input-gemini-key').value = '';
-            if ($('gemini-key-test-status')) {
-              $('gemini-key-test-status').style.color = '';
-              $('gemini-key-test-status').textContent = 'When set, the Grumpy HP LaserJet AI inspects each human-shape photo live. Clear after the event.';
-            }
+            safeSet(STORAGE_KEY_GEMINI_KEY, '');
             await saveCloudConfig();
             renderHostShareLinks();
-            showToast('Gemini AI key cleared. Using Auto-Accept.', 'info');
+            showToast('Gemini API key cleared (Auto-Accept mode).', 'info');
           });
         }
-
-        // Release camera stream cleanly when Android/iOS user switches apps or locks screen
-        document.addEventListener('visibilitychange', () => {
-          if (document.hidden && liveQrStream) {
-            stopLiveQrScanner();
-          }
-        });
-
-        if ($('btn-refresh-gallery')) {
-          $('btn-refresh-gallery').addEventListener('click', fetchCloudPhotosForHost);
+        if ($('btn-run-diagnostics')) {
+          $('btn-run-diagnostics').addEventListener('click', runPreFlightDiagnostics);
         }
-
-        ['host-player-url', 'host-command-url'].forEach((id) => {
-          const el = $(id);
-          if (el) {
-            el.addEventListener('click', (e) => {
-              if (el.getAttribute('href') === '#set-hosted-url') {
-                e.preventDefault();
-                showToast('Host this HTML file first, then paste your live URL in box #1 above.', 'info');
-              }
-            });
-          }
-        });
 
         if ($('btn-copy-player-link')) {
           $('btn-copy-player-link').addEventListener('click', () => copyToClipboard(buildGameUrl({}), 'Player Join Link'));
@@ -4460,9 +4438,6 @@
         }
         if ($('btn-expand-briefing-qr')) {
           $('btn-expand-briefing-qr').addEventListener('click', () => {
-            const url = buildGameUrl({});
-            renderQrInto($('modal-briefing-qr-box'), url, 260);
-            if ($('modal-briefing-qr-url')) $('modal-briefing-qr-url').textContent = url;
             if ($('modal-briefing-qr')) $('modal-briefing-qr').classList.remove('hidden');
           });
         }
@@ -4472,143 +4447,111 @@
           });
         }
 
-        const setHostTab = (tab) => {
+        // Host Tabs
+        const switchHostTab = (tab) => {
           currentHostTab = tab;
-          ['leaderboard', 'gallery', 'qrkit'].forEach((name) => {
-            if ($('tab-' + name)) $('tab-' + name).classList.toggle('active', name === tab);
-            if ($('host-panel-' + name)) $('host-panel-' + name).classList.toggle('hidden', name !== tab);
+          ['leaderboard', 'gallery', 'qrkit'].forEach((t) => {
+            if ($('tab-' + t)) $('tab-' + t).classList.toggle('active', t === tab);
+            if ($('host-panel-' + t)) $('host-panel-' + t).classList.toggle('hidden', t !== tab);
           });
-          if (tab === 'qrkit') renderHostQrKit();
           if (tab === 'gallery') fetchCloudPhotosForHost();
+          if (tab === 'qrkit') renderHostQrKit();
         };
-        if ($('tab-leaderboard')) $('tab-leaderboard').addEventListener('click', () => setHostTab('leaderboard'));
-        if ($('tab-gallery')) $('tab-gallery').addEventListener('click', () => setHostTab('gallery'));
-        if ($('tab-qrkit')) $('tab-qrkit').addEventListener('click', () => setHostTab('qrkit'));
-
-        if ($('btn-seed-demo')) $('btn-seed-demo').addEventListener('click', seedDemoTeams);
+        if ($('tab-leaderboard')) $('tab-leaderboard').addEventListener('click', () => switchHostTab('leaderboard'));
+        if ($('tab-gallery')) $('tab-gallery').addEventListener('click', () => switchHostTab('gallery'));
+        if ($('tab-qrkit')) $('tab-qrkit').addEventListener('click', () => switchHostTab('qrkit'));
+        if ($('btn-refresh-gallery')) $('btn-refresh-gallery').addEventListener('click', fetchCloudPhotosForHost);
         if ($('btn-print-qrkit')) $('btn-print-qrkit').addEventListener('click', () => window.print());
 
-        window.addEventListener('storage', (e) => {
-          if (e.key === STORAGE_KEY_TEAMS || e.key === STORAGE_KEY_STATE || e.key === STORAGE_KEY_VENUES) {
-            teams = (safeGet(STORAGE_KEY_TEAMS, []) || []).map(normalizeTeam);
-            gameState = safeGet(STORAGE_KEY_STATE, { gameStatus: 'LOBBY', startedAt: null });
-            renderAll(true);
-          }
+        // Release camera cleanly when app goes to background
+        document.addEventListener('visibilitychange', () => {
+          if (document.hidden) stopLiveQrScanner();
         });
 
+        // Cross-tab BroadcastChannel & storage sync
         if (syncChannel) {
-          syncChannel.onmessage = (e) => {
-            const msg = e && e.data;
+          syncChannel.onmessage = (ev) => {
+            const msg = ev && ev.data;
             if (!msg || !msg.key) return;
             if (msg.key === STORAGE_KEY_TEAMS && Array.isArray(msg.value)) {
-              memoryStore[STORAGE_KEY_TEAMS] = msg.value;
               teams = msg.value.map(normalizeTeam);
               renderAll(true);
             } else if (msg.key === STORAGE_KEY_STATE && msg.value) {
-              memoryStore[STORAGE_KEY_STATE] = msg.value;
               gameState = msg.value;
               renderAll(true);
             } else if (msg.key === STORAGE_KEY_VENUES && msg.value) {
-              memoryStore[STORAGE_KEY_VENUES] = msg.value;
               venueNames = msg.value;
-              if (currentMode === 'host' && currentHostTab === 'qrkit') renderHostQrKit();
+              if (currentHostTab === 'qrkit') renderHostQrKit();
             }
           };
         }
+
+        window.addEventListener('storage', (ev) => {
+          if (!ev || !ev.key || !ev.newValue) return;
+          try {
+            if (ev.key === STORAGE_KEY_TEAMS) {
+              teams = JSON.parse(ev.newValue).map(normalizeTeam);
+              renderAll(true);
+            } else if (ev.key === STORAGE_KEY_STATE) {
+              gameState = JSON.parse(ev.newValue);
+              renderAll(true);
+            }
+          } catch (e) {}
+        });
       }
 
-      // -------------------- 13. INITIALIZATION & LIVE TIMERS --------------------
+      // -------------------- 13. INITIALIZATION --------------------
       function init() {
         configureInputsForOS();
         renderCreateRosterInputs();
         bindEvents();
 
-        let wantsHost = false;
-        let scannedParamStation = null;
         try {
-          const params = new URLSearchParams(window.location.search);
-          if (params.get('mode') === 'host' || window.location.hash === '#host') {
-            wantsHost = true;
-          }
-          if (params.get('demo') === '1') {
-            demoUrlEnabled = true;
-          }
+          const params = new URLSearchParams(window.location.search || '');
           const dbParam = normalizeCloudUrl(params.get('db'));
           if (dbParam) {
             cloudSyncUrl = dbParam;
             safeSet(STORAGE_KEY_CLOUD_URL, cloudSyncUrl);
           }
-          const sParam = params.get('s');
-          if (sParam && STATIONS[sParam.toUpperCase()]) {
-            scannedParamStation = sParam.toUpperCase();
+          if (params.get('demo') === '1') {
+            demoUrlEnabled = true;
+          }
+          const scannedS = parseStationFromText(params.get('s'));
+          if (scannedS) {
+            pendingScannedStation = scannedS;
+          }
+          if (params.get('mode') === 'host') {
+            requestHostAccess();
           }
         } catch (e) {}
 
-        pendingScannedStation = scannedParamStation;
-
-        if (wantsHost) {
-          if (isHostUnlocked()) {
-            switchMode('host');
-          } else {
-            switchMode('player');
-            requestHostAccess();
-          }
-        } else {
-          switchMode('player');
-        }
+        renderAll(true);
+        tickTimers();
+        tryProcessPendingStationScan();
 
         if (cloudSyncUrl) {
           pullCloudState(true);
-        } else {
-          tryProcessPendingStationScan();
         }
 
-        let syncTick = 0;
+        setInterval(tickTimers, 1000);
         setInterval(() => {
-          syncTick++;
-          if (cloudSyncUrl && syncTick % 2 === 0) {
-            pullCloudState(syncTick % 10 === 0);
-          }
-
-          if (localStorageWritable) {
-            try {
-              const rawTeams = window.localStorage.getItem(STORAGE_KEY_TEAMS);
-              const rawState = window.localStorage.getItem(STORAGE_KEY_STATE);
-              let changed = false;
-
-              if (rawTeams !== null) {
-                const parsedTeams = (JSON.parse(rawTeams) || []).map(normalizeTeam);
-                if (JSON.stringify(parsedTeams) !== JSON.stringify(teams)) {
-                  teams = parsedTeams;
-                  memoryStore[STORAGE_KEY_TEAMS] = teams;
-                  changed = true;
-                }
-              }
-              if (rawState !== null) {
-                const parsedState = JSON.parse(rawState);
-                if (parsedState && JSON.stringify(parsedState) !== JSON.stringify(gameState)) {
-                  gameState = parsedState;
-                  memoryStore[STORAGE_KEY_STATE] = gameState;
-                  changed = true;
-                }
-              }
-              if (changed) {
-                renderAll(true);
-              }
-            } catch (e) {}
-          }
-
-          if (gameState.gameStatus === 'STARTED') {
-            if (currentMode === 'player') {
-              const team = getActiveTeam();
-              if (team && !team.finishedAt && $('hub-timer')) {
-                $('hub-timer').textContent = formatDuration(Date.now() - getTeamStartTime(team));
-              }
-            } else if (currentMode === 'host' && $('host-live-clock')) {
-              $('host-live-clock').textContent = formatDuration(Date.now() - (gameState.startedAt || Date.now()));
+          if (cloudSyncUrl) {
+            pullCloudState(false);
+          } else if (localStorageWritable) {
+            const latestTeams = safeGet(STORAGE_KEY_TEAMS, null);
+            const latestState = safeGet(STORAGE_KEY_STATE, null);
+            let changed = false;
+            if (Array.isArray(latestTeams) && JSON.stringify(latestTeams) !== JSON.stringify(teams)) {
+              teams = latestTeams.map(normalizeTeam);
+              changed = true;
             }
+            if (latestState && JSON.stringify(latestState) !== JSON.stringify(gameState)) {
+              gameState = latestState;
+              changed = true;
+            }
+            if (changed) renderAll(true);
           }
-        }, 1000);
+        }, 2000);
       }
 
       if (document.readyState === 'loading') {
